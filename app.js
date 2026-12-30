@@ -72,7 +72,7 @@ async function addChar(base, char){
   }
 }
 // Hat der Name je Loot bekommen oder gewürfelt, ist es ein echter Charakter.
-const isReal = n => S.raids.some(r=>r.roster?.[n]?.src==='gargul' || Object.values(r.awards||{}).some(a=>(a.roll!=='DE' && a.w===n) || (a.rolls||[]).some(x=>x.p===n)));
+const isReal = n => S.raids.some(r=>['gargul','log'].includes(r.roster?.[n]?.src) || Object.values(r.awards||{}).some(a=>(a.roll!=='DE' && a.w===n) || (a.rolls||[]).some(x=>x.p===n)));
 
 // "src" gehört zu "dst". asTwink: zweiter Charakter. Sonst: nur ein anderer Name, src verschwindet.
 async function mergePlayers(src, dst, asTwink){
@@ -232,6 +232,10 @@ function adminView(){
     <p class="muted">Raid-Helper-Links einfügen, einen pro Zeile. Zugeordnet wird nach Datum. Unter <a href="#raids">Raids</a> schaltet ein Klick auf einen Namen dabei / nicht dabei um.</p>
     <textarea id="rh-links" placeholder="https://raid-helper.xyz/event/…" aria-label="Raid-Helper-Links"></textarea>
     <div class="bar"><button class="primary" data-act="rh-fetch">Kader holen</button></div><div id="rh-log"></div></section>
+  <section class="panel" style="margin-top:14px"><h2 style="margin-top:0">3. Anwesenheit aus Warcraft Logs</h2>
+    <p class="muted">Einmal einrichten: diesen Link in die Lesezeichenleiste ziehen: <a id="bm" href="${BOOKMARKLET}">Anwesenheit kopieren</a>. Dann auf der <a href="${LOGS.replace('reports-list','attendance')}" target="_blank" rel="noopener">Anwesenheits-Seite der Logs</a> das Lesezeichen anklicken und das Ergebnis hier einfügen. Das Log gilt dann vor Aufstellung und früheren Klicks.</p>
+    <textarea id="wcl" aria-label="Anwesenheit aus Warcraft Logs"></textarea>
+    <div class="bar"><button class="primary" data-act="wcl">Anwesenheit übernehmen</button></div><div id="wcl-log"></div></section>
   ${S.owner?`<section class="panel" style="margin-top:14px"><h2 style="margin-top:0">Gildenrat freischalten</h2>
     <div class="bar"><input id="ed-mail" type="email" placeholder="Google-E-Mail-Adresse" aria-label="E-Mail"><button data-act="ed-add">Freischalten</button></div>
     ${S.editors.length?S.editors.map(e=>`<div class="bar"><span>${esc(e)}</span><button data-act="ed-del" data-mail="${esc(e)}">Entfernen</button></div>`).join(''):'<p class="muted">Bisher nur du.</p>'}</section>`:''}`;
@@ -293,13 +297,15 @@ function render(){
   $('#auth').innerHTML = S.user ? `<span class="muted">${esc(S.user.displayName||S.user.email)}${S.editor?'':' · nur Ansicht'}</span> <button data-act="logout">Abmelden</button>` : '<button data-act="login">Anmelden zum Pflegen</button>';
   if (!S.loaded) return;
   // Eingaben im Import-Feld beim Neuzeichnen behalten
-  const keep=$('#imp')?.value, links=$('#rh-links')?.value, log=$('#rh-log')?.innerHTML, focus=document.activeElement?.id;
+  const keep=$('#imp')?.value, links=$('#rh-links')?.value, log=$('#rh-log')?.innerHTML, wcl=$('#wcl')?.value, wlog=$('#wcl-log')?.innerHTML, focus=document.activeElement?.id;
   view.innerHTML = tab==='raids'?raidsView() : tab==='verwaltung'?adminView() : tab==='spieler'?playersView() : overview();
   applySort(view);
   if ($('#f-size')){ if ($('#f-by')){ $('#f-by').value=S.by; $('#f-st').value=S.st; } if ($('#f-roll')) $('#f-roll').value=S.roll; $('#f-size').value=S.size; $('#f-cls').value=S.cls; }
   if (keep && $('#imp')) $('#imp').value=keep;
   if (links && $('#rh-links')) $('#rh-links').value=links;
   if (log && $('#rh-log')) $('#rh-log').innerHTML=log;
+  if (wcl && $('#wcl')) $('#wcl').value=wcl;
+  if (wlog && $('#wcl-log')) $('#wcl-log').innerHTML=wlog;
   if (focus==='f-q'){ const f=$('#f-q'); f.focus(); f.setSelectionRange(f.value.length,f.value.length); }
   window.$WowheadPower?.refreshLinks?.();
 }
@@ -411,7 +417,7 @@ function charNames(){
   const s=new Set(Object.keys(S.members));
   Object.values(S.profiles).forEach(p=>p.chars.forEach(c=>s.add(c)));
   for (const r of S.raids){
-    for (const [n,p] of Object.entries(r.roster||{})) if (p.src==='gargul') s.add(n);
+    for (const [n,p] of Object.entries(r.roster||{})) if (p.src==='gargul' || p.src==='log') s.add(n);
     for (const a of Object.values(r.awards||{})){ if (a.roll!=='DE') s.add(a.w); (a.rolls||[]).forEach(x=>s.add(x.p)); }
   }
   return [...s];
@@ -501,6 +507,53 @@ async function fetchRosters(text){
   const out=$('#rh-log'); if (out) out.innerHTML=log.map(l=>`<p>${esc(l)}</p>`).join('');
 }
 
+/* ---------- Anwesenheit aus Warcraft Logs ---------- */
+const LOGS = 'https://de.forever.warcraftlogs.com/guild/reports-list/843548';
+// Lesezeichen: liest auf der Anwesenheits-Seite von Warcraft Logs die Tabelle und kopiert sie.
+const BOOKMARKLET = 'javascript:' + encodeURIComponent(`(()=>{const t=[...document.querySelectorAll('table')].sort((a,b)=>b.rows.length-a.rows.length)[0];if(!t){alert('Keine Tabelle gefunden');return}const h=[...t.rows[0].cells].map(c=>c.innerText.replace(/\\s+/g,' ').trim());const days={},cls={};[...t.rows].slice(1).forEach(r=>{const n=r.cells[0].innerText.trim();cls[n]=r.cells[0].className.trim().toLowerCase();[...r.cells].slice(2).forEach((c,i)=>{if(/present|bench/.test(c.className))(days[h[i+2]]||=[]).push(n)})});const s=JSON.stringify({wcl:days,cls});navigator.clipboard.writeText(s).then(()=>alert('Anwesenheit kopiert. Jetzt auf der Loot-Seite unter Verwaltung einfügen.'),()=>prompt('Bitte kopieren:',s))})()`);
+async function applyLogs(text){
+  let data; try { data=JSON.parse(text); if (!data.wcl) throw 0; } catch { toast('Das ist kein Export vom Lesezeichen.'); return; }
+  const byRaid=new Map(), skipped=[], out=[];
+  for (const [col,names] of Object.entries(data.wcl)){
+    const m=col.match(/(\d{1,2})[\/.](\d{1,2})/); if (!m) continue;
+    const md=`${m[2].padStart(2,'0')}-${m[1].padStart(2,'0')}`;
+    const raid=S.raids.filter(r=>r.day.slice(5)===md).sort((a,b)=>b.day.localeCompare(a.day))[0];
+    if (!raid){ skipped.push(col); continue; }
+    if (!byRaid.has(raid.id)) byRaid.set(raid.id,new Set());
+    names.forEach(n=>byRaid.get(raid.id).add(n));
+  }
+  const known=charNames();
+  for (const [id,names] of byRaid){
+    let added, removed, loot, total, day;
+    await edit(id, r=>{
+      added=[]; removed=[]; loot=[]; day=r.day;
+      const here=new Set();
+      for (const n of names){
+        const pool=[...Object.keys(r.roster), ...known];
+        const k=pool.find(x=>key(x)===key(n)) || pool.find(x=>String(S.members[x]?.alias||'').split(',').some(a=>key(a)===key(n))) || n;
+        here.add(k);
+        const p=r.roster[k], c=data.cls?.[n];
+        if (!p){ r.roster[k]={present:true, src:'log', manual:true, ...(c?{cls:c}:{})}; added.push(k); continue; }
+        if (!p.present) added.push(k);
+        p.present=true; p.manual=true; delete p.note; if (!p.cls && c) p.cls=c;
+      }
+      // Wer Loot bekommen hat, war da, auch wenn das Log ihn nicht kennt.
+      const winners=new Set(Object.values(r.awards||{}).filter(a=>!a.del && a.roll!=='DE').map(a=>a.w));
+      for (const [k,p] of Object.entries(r.roster)){
+        if (here.has(k)) continue;
+        if (winners.has(k)){ loot.push(k); continue; }
+        if (p.present){ removed.push(k); p.present=false; p.note='nicht im Log'; }
+        p.manual=true;
+      }
+      total=Object.values(r.roster).filter(p=>p.present).length;
+      return r;
+    });
+    out.push(`${niceDay(day)}: ${total} dabei.${added.length?' Neu dabei: '+added.join(', ')+'.':''}${removed.length?' Nicht im Log, abgehakt: '+removed.join(', ')+'.':''}${loot.length?' Mit Loot, aber nicht im Log (bleibt dabei): '+loot.join(', ')+'.':''}`);
+  }
+  if (skipped.length) out.push('Ohne importierten Raid an dem Tag: '+skipped.join(', '));
+  const el=$('#wcl-log'); if (el) el.innerHTML=out.map(l=>`<p>${esc(l)}</p>`).join('');
+}
+
 /* ---------- Dialoge ---------- */
 // Klick neben das Popup schließt es. Nur wenn Drücken UND Loslassen außen waren (nicht beim Markieren von Text).
 const outside = e => { if (e.target!==dlg) return false; const b=dlg.getBoundingClientRect(); return e.clientX<b.left||e.clientX>b.right||e.clientY<b.top||e.clientY>b.bottom; };
@@ -587,6 +640,7 @@ document.addEventListener('click', async ev=>{
       b.disabled=true; await mergePlayers(src,dst,twink); render(); toast(`${src} gehört jetzt zu ${dst}.`);
     }
     else if (act==='ln-del'){ const l=S.links[b.dataset.uid]; await saveLink(b.dataset.uid,{dn:l.dn, pid:null}); render(); toast('Verknüpfung gelöst.'); }
+    else if (act==='wcl'){ b.disabled=true; await applyLogs($('#wcl').value); b.disabled=false; }
     else if (act==='rh-fetch'){ b.disabled=true; await fetchRosters($('#rh-links').value); b.disabled=false; }
     else if (act==='import'){ b.disabled=true; await doImport(); }
     else if (act==='presence') await edit(raid, r=>{ r.roster[name].present=!r.roster[name].present; r.roster[name].manual=true; return r; });

@@ -63,3 +63,4 @@ th[aria-sort="ascending"]::after { content: ' ▲'; opacity: 1; }
 th[aria-sort="descending"]::after { content: ' ▼'; opacity: 1; }
 #tabs { flex-wrap: wrap; }
 @media (max-width: 420px) { #tabs a { padding-left: 10px; padding-right: 10px; } }
+#tabs a.ext { margin-left: auto; color: var(--gold); }
