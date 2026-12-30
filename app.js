@@ -616,6 +616,34 @@ let downOutside=false;
 dlg.addEventListener('mousedown', e=>{ downOutside=outside(e); });
 dlg.addEventListener('click', e=>{ if (downOutside && outside(e)) dlg.close(); downOutside=false; });
 function openDlg(html){ dlg.innerHTML=html+'<div class="bar" style="margin:14px 0 0"><button data-act="close">Schließen</button></div>'; dlg.showModal(); window.$WowheadPower?.refreshLinks?.(); applySort(dlg); }
+// Würfe auf Items, die am Ende jemand anderes bekommen hat (nur Main und Off Spec, kein Passen).
+function lostRolls(chars){
+  const mine=new Set(chars), out=[], had={};
+  const raids=sortedRaids().filter(r=>S.size==='all' || String(r.size)===S.size);
+  for (const r of raids) for (const a of awardsOf(r)) if (a.roll!=='DE' && mine.has(a.w)) had[a.item]=r.day;
+  for (const r of raids){
+    const seen=new Set();
+    for (const a of awardsOf(r)){
+      const own=(a.rolls||[]).filter(x=>mine.has(x.p) && (x.c==='MS'||x.c==='OS'));
+      if (!own.length || mine.has(a.w)) continue;
+      // Selbst bekommen und später weitergetauscht ist nicht „verloren“.
+      if (mine.has(a.orig)) continue;
+      // Gleiches Item am selben Abend mehrfach: nur einmal zeigen, und gar nicht, wenn man eines davon bekam.
+      if (seen.has(a.item) || awardsOf(r).some(b=>b.item===a.item && b.roll!=='DE' && mine.has(b.w))) continue;
+      seen.add(a.item);
+      const best=[...own].sort((x,y)=>x.c.localeCompare(y.c) || y.a-x.a)[0];
+      const win=(a.rolls||[]).filter(x=>x.p===a.w).sort((x,y)=>y.a-x.a)[0];
+      out.push({a, day:r.day, best, win, later: had[a.item]>r.day});
+    }
+  }
+  return out.reverse();
+}
+const lostTable = lost => `<h3>Gewürfelt, aber nicht bekommen</h3>${lost.length?`<div class="scroll"><table class="items" data-t="lost"><thead><tr><th>Item</th><th>Eigener Wurf</th><th>Ging an</th><th>Raid</th></tr></thead><tbody>${lost.map(l=>`<tr>
+    <td>${itemLink(l.a)}${l.later?' <span class="pill ok">später bekommen</span>':''}</td>
+    <td data-v="${l.best.c} ${Number(l.best.a)}">${l.best.c==='OS'?'Off Spec':'Main Spec'} ${Number(l.best.a)}</td>
+    <td>${l.a.roll==='DE'?'<span class="muted">entzaubert</span>':`<span class="c-${classOf(l.a.w)}">${esc(l.a.w)}</span>${l.win?` <span class="muted">(${l.win.c==='OS'?'OS':l.win.c==='MS'?'MS':esc(l.win.c)} ${Number(l.win.a)})</span>`:''}`}</td>
+    <td class="muted" data-v="${esc(l.day)}">${esc(niceDay(l.day))}</td></tr>`).join('')}</tbody></table></div>`:'<p class="muted">Keine verlorenen Würfe.</p>'}`;
+
 function memberDlg(name){
   const m=stats().find(x=>x.name===name || x.chars.includes(name)) || {items:[],attended:0,ms:0,os:0,streak:0};
   const pr=profileOf(name), others=charNames().filter(c=>c!==name && !pr?.chars.includes(c)).sort((a,b)=>a.localeCompare(b,'de'));
@@ -635,7 +663,9 @@ function memberDlg(name){
       <input id="pf-new" placeholder="oder neuer Charaktername" aria-label="Neuer Charaktername"><button data-act="pf-add" data-name="${esc(name)}">Zuordnen</button></div>
       <p class="muted">Discord: ${dns.length?esc(dns.join(', ')):'noch nicht verknüpft'}</p>`:''}
     <p><a href="https://wowtbc.gg/" target="_blank" rel="noopener">BiS-Listen auf wowtbc.gg</a></p>
-    <table class="items" data-t="items"><thead><tr><th>Item</th><th>Art</th><th>Raid</th></tr></thead><tbody>${[...m.items].reverse().map(a=>`<tr><td>${a.bis?'★ ':''}${itemLink(a)}</td><td>${a.roll==='OS'?'Off Spec':'Main Spec'}</td><td class="muted" data-v="${esc(a.raid.day)}">${esc(niceDay(a.raid.day))}</td></tr>`).join('')||'<tr><td class="muted">Noch keine Items.</td></tr>'}</tbody></table>`);
+    <h3>Bekommen</h3>
+    <table class="items" data-t="items"><thead><tr><th>Item</th><th>Art</th><th>Raid</th></tr></thead><tbody>${[...m.items].reverse().map(a=>`<tr><td>${a.bis?'★ ':''}${itemLink(a)}</td><td>${a.roll==='OS'?'Off Spec':'Main Spec'}</td><td class="muted" data-v="${esc(a.raid.day)}">${esc(niceDay(a.raid.day))}</td></tr>`).join('')||'<tr><td class="muted">Noch keine Items.</td></tr>'}</tbody></table>
+    ${lostTable(lostRolls(pr?.chars||[name]))}`);
 }
 function awardDlg(rid,id){
   const r=S.raids.find(x=>x.id===rid), a=r.awards[id];
