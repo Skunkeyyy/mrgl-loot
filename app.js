@@ -401,9 +401,14 @@ async function applyRoster(id, list, names){
       const {n,known}=resolve(x, r.roster, names);
       found.push({x,n,known});
       const p=r.roster[n];
-      if (p){ if(!p.cls && x.cls) p.cls=x.cls; if(x.spec) p.spec=x.spec; if(x.uid) p.dn=x.name; continue; }
-      r.roster[n]={ present: !['bench','tentative','extra'].includes(x.status), src:'raidhelper', ...(x.uid?{dn:x.name}:{}), ...(x.cls?{cls:x.cls}:{}), ...(x.spec?{spec:x.spec}:{}),
-        ...(x.status?{note:{bench:'Bank',tentative:'Vielleicht',late:'Verspätet',extra:'angemeldet, nicht in der Aufstellung'}[x.status]}:{}) };
+      const note={bench:'Bank',tentative:'Vielleicht',late:'Verspätet',extra:'angemeldet, nicht in der Aufstellung'}[x.status];
+      const present=!['bench','tentative','extra'].includes(x.status);
+      if (p){
+        // Erneuter Abruf korrigiert die Anwesenheit; Loot-Teilnahme und Klicks von Hand bleiben.
+        if (p.src==='raidhelper' && !p.manual){ p.present=present; if (note) p.note=note; else delete p.note; }
+        if(!p.cls && x.cls) p.cls=x.cls; if(x.spec) p.spec=x.spec; if(x.uid) p.dn=x.name; continue; }
+      r.roster[n]={ present, src:'raidhelper', ...(x.uid?{dn:x.name}:{}), ...(x.cls?{cls:x.cls}:{}), ...(x.spec?{spec:x.spec}:{}),
+        ...(note?{note}:{}) };
     }
     return r;
   });
@@ -519,7 +524,7 @@ document.addEventListener('click', async ev=>{
     else if (act==='ln-set'){ const c=$('#ln-'+b.dataset.i).value; if(!c)return; await relink(name,c); render(); toast('Zuordnung gespeichert.'); }
     else if (act==='rh-fetch'){ b.disabled=true; await fetchRosters($('#rh-links').value); b.disabled=false; }
     else if (act==='import'){ b.disabled=true; await doImport(); }
-    else if (act==='presence') await edit(raid, r=>{ r.roster[name].present=!r.roster[name].present; return r; });
+    else if (act==='presence') await edit(raid, r=>{ r.roster[name].present=!r.roster[name].present; r.roster[name].manual=true; return r; });
     else if (act==='award') awardDlg(raid,id);
     else if (act==='raid-edit') raidDlg(raid);
     else if (act==='a-save'){
