@@ -502,6 +502,11 @@ async function fetchRosters(text){
 }
 
 /* ---------- Dialoge ---------- */
+// Klick neben das Popup schließt es. Nur wenn Drücken UND Loslassen außen waren (nicht beim Markieren von Text).
+const outside = e => { if (e.target!==dlg) return false; const b=dlg.getBoundingClientRect(); return e.clientX<b.left||e.clientX>b.right||e.clientY<b.top||e.clientY>b.bottom; };
+let downOutside=false;
+dlg.addEventListener('mousedown', e=>{ downOutside=outside(e); });
+dlg.addEventListener('click', e=>{ if (downOutside && outside(e)) dlg.close(); downOutside=false; });
 function openDlg(html){ dlg.innerHTML=html+'<div class="bar" style="margin:14px 0 0"><button data-act="close">Schließen</button></div>'; dlg.showModal(); window.$WowheadPower?.refreshLinks?.(); applySort(dlg); }
 function memberDlg(name){
   const m=stats().find(x=>x.name===name || x.chars.includes(name)) || {items:[],attended:0,ms:0,os:0,streak:0};
