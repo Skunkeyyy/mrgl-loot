@@ -71,15 +71,33 @@ async function addChar(base, char){
     for (const [uid,l] of Object.entries(S.links)) if (l.pid===other.id) await saveLink(uid,{...l, pid:id});
   }
 }
-// Discord-Namen fest einem Charakter zuordnen und frühere Platzhalter im Kader ersetzen.
-async function relink(dn, char){
-  const pid=await ensureProfile(char);
-  for (const [uid,l] of Object.entries(S.links)) if (l.dn===dn) await saveLink(uid,{dn, pid});
+// Hat der Name je Loot bekommen oder gewürfelt, ist es ein echter Charakter.
+const isReal = n => S.raids.some(r=>r.roster?.[n]?.src==='gargul' || Object.values(r.awards||{}).some(a=>(a.roll!=='DE' && a.w===n) || (a.rolls||[]).some(x=>x.p===n)));
+
+// "src" gehört zu "dst". asTwink: zweiter Charakter. Sonst: nur ein anderer Name, src verschwindet.
+async function mergePlayers(src, dst, asTwink){
+  const srcP=profileOf(src), dstId=await ensureProfile(dst), dstP=S.profiles[dstId];
+  const chars=new Set([...dstP.chars, ...(srcP?.chars||[]), src]);
+  if (!asTwink) chars.delete(src);
+  await saveProfile(dstId,{...dstP, chars:[...chars]});
+  if (srcP && srcP.id!==dstId) await saveProfile(srcP.id,{name:srcP.name, chars:[]});
+  for (const [uid,l] of Object.entries(S.links)) if ((srcP && l.pid===srcP.id) || l.dn===src) await saveLink(uid,{...l, pid:dstId});
+  if (asTwink) return;
   for (const r of S.raids){
-    const old=Object.entries(r.roster||{}).filter(([n,p])=>p.dn===dn && n!==char && p.src==='raidhelper');
-    if (!old.length) continue;
-    await edit(r.id, x=>{ for (const [n] of old){ const p=x.roster[n]; delete x.roster[n]; x.roster[char]={...p, ...(x.roster[char]||{}), dn}; } return x; });
+    if (!r.roster?.[src] && !Object.values(r.awards||{}).some(a=>a.w===src)) continue;
+    await edit(r.id, x=>{
+      const a=x.roster[src];
+      if (a){
+        const b=x.roster[dst]; delete x.roster[src];
+        x.roster[dst]=b ? {...a, ...b, present:!!(a.present||b.present), src:(a.src==='gargul'||b.src==='gargul')?'gargul':b.src} : a;
+      }
+      for (const w of Object.values(x.awards)) if (w.w===src) w.w=dst;
+      return x;
+    });
   }
+  const m=S.members[dst]||{}, alias=[...new Set([...(m.alias||'').split(',').map(v=>v.trim()), src].filter(Boolean))].join(', ');
+  await setDoc(doc(db,'members',mid(dst)),{cls:m.cls||'', main:m.main||'', off:m.off||'', alias});
+  if (S.members[src]){ await deleteDoc(doc(db,'members',mid(src))); delete S.members[src]; }
 }
 
 /* ---------- Auswertung ---------- */
@@ -193,7 +211,6 @@ function adminView(){
     <p class="muted">Raid-Helper-Links einfügen, einen pro Zeile. Zugeordnet wird nach Datum. Unter <a href="#raids">Raids</a> schaltet ein Klick auf einen Namen dabei / nicht dabei um.</p>
     <textarea id="rh-links" placeholder="https://raid-helper.xyz/event/…" aria-label="Raid-Helper-Links"></textarea>
     <div class="bar"><button class="primary" data-act="rh-fetch">Kader holen</button></div><div id="rh-log"></div></section>
-  ${profilePanel()}
   ${S.owner?`<section class="panel" style="margin-top:14px"><h2 style="margin-top:0">Gildenrat freischalten</h2>
     <div class="bar"><input id="ed-mail" type="email" placeholder="Google-E-Mail-Adresse" aria-label="E-Mail"><button data-act="ed-add">Freischalten</button></div>
     ${S.editors.length?S.editors.map(e=>`<div class="bar"><span>${esc(e)}</span><button data-act="ed-del" data-mail="${esc(e)}">Entfernen</button></div>`).join(''):'<p class="muted">Bisher nur du.</p>'}</section>`:''}`;
@@ -223,24 +240,39 @@ function sortBy(th){
 }
 document.addEventListener('click', e=>{ const th=e.target.closest('th'); if(th) sortBy(th); });
 document.addEventListener('keydown', e=>{ if((e.key==='Enter'||e.key===' ') && e.target.matches('th.sortable')){ e.preventDefault(); sortBy(e.target); } });
-function profilePanel(){
-  const open=[...new Set(Object.values(S.links).filter(l=>!S.profiles[l.pid]).map(l=>l.dn))].sort();
-  const chars=charNames().sort((a,b)=>a.localeCompare(b,'de'));
-  const list=Object.entries(S.profiles).sort((a,b)=>a[1].name.localeCompare(b[1].name,'de'));
-  return `<section class="panel" style="margin-top:14px"><h2 style="margin-top:0">Spielerprofile</h2>
-    <p class="muted">Einmal zugeordnet, erkennt die Seite jeden an seiner Discord-ID wieder. Twinks ordnest du per Klick auf den Namen zu.</p>
-    ${open.length?`<h3>Noch ohne Charakter</h3>${open.map((dn,i)=>`<div class="bar"><span>${esc(dn)}</span><select id="ln-${i}" aria-label="Charakter für ${esc(dn)}"><option value="">–</option>${chars.map(c=>`<option>${esc(c)}</option>`).join('')}</select><button data-act="ln-set" data-i="${i}" data-name="${esc(dn)}">Zuordnen</button></div>`).join('')}`:''}
-    ${list.length?`<div class="scroll"><table data-t="prof"><thead><tr><th>Spieler</th><th>Charaktere</th><th>Discord</th></tr></thead><tbody>${list.map(([id,p])=>`<tr><td>${esc(p.name)}</td><td>${p.chars.map(who).join(', ')}</td><td class="muted">${esc([...new Set(Object.values(S.links).filter(l=>l.pid===id).map(l=>l.dn))].join(', ')||'–')}</td></tr>`).join('')}</tbody></table></div>`:'<p class="muted">Entstehen beim ersten Holen der Kader.</p>'}</section>`;
+function playersView(){
+  if (!S.editor) return '<p class="empty">Zum Pflegen bitte anmelden.</p>';
+  const links=Object.values(S.links);
+  const open=[...new Set(links.filter(l=>!S.profiles[l.pid]).map(l=>l.dn))];
+  const names=[...new Set([...knownNames(), ...open])].sort((a,b)=>a.localeCompare(b,'de'));
+  const opt=n=>{ const p=profileOf(n); return `<option value="${esc(n)}">${esc(n)}${p&&p.chars.length>1?` (${esc(p.name)})`:''}${isReal(n)?'':' · ohne Loot'}</option>`; };
+  const options='<option value="">– wählen –</option>'+names.map(opt).join('');
+  const dnsOf=id=>Object.entries(S.links).filter(([,l])=>l.pid===id);
+  const rows=Object.entries(S.profiles).map(([id,p])=>({id,name:p.name,chars:p.chars,dns:dnsOf(id)}));
+  const inProfile=new Set(rows.flatMap(r=>r.chars));
+  for (const n of names) if (!inProfile.has(n)) rows.push({id:'', name:n, chars:open.includes(n)?[]:[n], dns:open.includes(n)?[['',{dn:n}]]:[]});
+  rows.sort((a,b)=>a.name.localeCompare(b.name,'de'));
+  return `<section class="panel"><h2 style="margin-top:0">Zusammenlegen</h2>
+    <p class="muted">Gilt für alle Raids. „Anderer Name“: zum Beispiel „Per“ ist Elanri selbst. „Twink“: ein zweiter Charakter derselben Person.</p>
+    <div class="bar"><label>Eintrag <select id="mg-src">${options}</select></label>
+    <label>gehört zu <select id="mg-dst">${options}</select></label>
+    <label>als <select id="mg-mode"><option value="alias">anderer Name</option><option value="twink">Twink</option></select></label>
+    <button class="primary" data-act="mg">Zusammenlegen</button></div></section>
+  <section class="panel" style="margin-top:14px"><h2 style="margin-top:0">Alle Spieler</h2>
+    <div class="scroll"><table data-t="prof"><thead><tr><th>Spieler</th><th>Charaktere</th><th>Discord-Namen</th></tr></thead><tbody>${rows.map(r=>`<tr>
+      <td>${esc(r.name)}</td>
+      <td>${r.chars.length?r.chars.map(c=>`${who(c)}${r.chars.length>1?` <button data-act="pf-del" data-name="${esc(c)}" title="Aus dem Profil lösen">×</button>`:''}`).join(', '):'<span class="pill warn">ohne Charakter</span>'}</td>
+      <td class="muted">${r.dns.map(([uid,l])=>`${esc(l.dn)}${uid?` <button data-act="ln-del" data-uid="${esc(uid)}" title="Verknüpfung lösen">×</button>`:''}`).join(', ')||'–'}</td></tr>`).join('')}</tbody></table></div></section>`;
 }
 function render(){
   const tab=(location.hash.slice(1)||'uebersicht');
   document.querySelectorAll('#tabs a').forEach(a=>a.classList.toggle('on',a.hash==='#'+tab));
-  $('#tab-admin').hidden=!S.editor;
+  $('#tab-admin').hidden=!S.editor; $('#tab-players').hidden=!S.editor;
   $('#auth').innerHTML = S.user ? `<span class="muted">${esc(S.user.displayName||S.user.email)}${S.editor?'':' · nur Ansicht'}</span> <button data-act="logout">Abmelden</button>` : '<button data-act="login">Anmelden zum Pflegen</button>';
   if (!S.loaded) return;
   // Eingaben im Import-Feld beim Neuzeichnen behalten
   const keep=$('#imp')?.value, links=$('#rh-links')?.value, log=$('#rh-log')?.innerHTML, focus=document.activeElement?.id;
-  view.innerHTML = tab==='raids'?raidsView() : tab==='verwaltung'?adminView() : overview();
+  view.innerHTML = tab==='raids'?raidsView() : tab==='verwaltung'?adminView() : tab==='spieler'?playersView() : overview();
   applySort(view);
   if ($('#f-size')){ if ($('#f-by')){ $('#f-by').value=S.by; $('#f-st').value=S.st; } if ($('#f-roll')) $('#f-roll').value=S.roll; $('#f-size').value=S.size; $('#f-cls').value=S.cls; }
   if (keep && $('#imp')) $('#imp').value=keep;
@@ -441,7 +473,7 @@ async function fetchRosters(text){
       const raid=S.raids.find(r=>r.day===day);
       if (!raid){ log.push(`${j.title}: kein importierter Raid an diesem Tag, erst den Gargul-Export einlesen.`); continue; }
       const fresh=await applyRoster(raid.id, list, names);
-      log.push(`${j.title}: ${info}${fresh.length?' Ohne passenden Charakter aus dem Loot: '+fresh.join(', '):''}`);
+      log.push(`${j.title}: ${info}${fresh.length?' Noch zuzuordnen (Reiter „Spieler“): '+fresh.join(', '):''}`);
     }catch(e){ console.error(e); log.push(`Event ${eid}: ${e.message}`); }
   }
   const out=$('#rh-log'); if (out) out.innerHTML=log.map(l=>`<p>${esc(l)}</p>`).join('');
@@ -490,10 +522,10 @@ function raidDlg(rid){
     <h3>Kader ergänzen</h3><p class="muted">Raid-Helper-Link einfügen oder Namen, einer pro Zeile. Bei einem Link gilt die veröffentlichte Aufstellung, sonst die Anmeldungen.</p>
     <textarea id="r-roster" aria-label="Kader"></textarea>
     <div class="bar"><button data-act="r-roster" data-raid="${esc(rid)}">Kader übernehmen</button></div>
-    <h3>Namen zusammenführen oder entfernen</h3>
+    <h3>Aus diesem Kader entfernen</h3>
     <div class="bar"><select id="r-from" aria-label="Name">${Object.keys(r.roster).sort().map(n=>`<option>${esc(n)}</option>`).join('')}</select>
-      <select id="r-to" aria-label="Ziel"><option value="">aus Kader entfernen</option>${knownNames().sort().map(n=>`<option>${esc(n)}</option>`).join('')}</select>
-      <button data-act="r-merge" data-raid="${esc(rid)}">Ausführen</button></div>`);
+      <button data-act="r-remove" data-raid="${esc(rid)}">Entfernen</button></div>
+    <p class="muted">Namen zusammenlegen geht im Reiter <a href="#spieler" data-act="close">Spieler</a>.</p>`);
   $('#r-size').value=String(r.size);
 }
 function rollsDlg(rid,id){
@@ -521,7 +553,12 @@ document.addEventListener('click', async ev=>{
     else if (act==='pf-add'){ const c=$('#pf-new').value.trim()||$('#pf-char').value; if(!c)return; await addChar(name,c); dlg.close(); memberDlg(name); render(); }
     else if (act==='pf-name'){ const v=$('#pf-name').value.trim(); if(!v)return; const id=await ensureProfile(name); await saveProfile(id,{...S.profiles[id], name:v}); toast('Gespeichert.'); render(); }
     else if (act==='pf-del'){ const p=profileOf(name); await saveProfile(p.id,{name:p.name, chars:p.chars.filter(c=>c!==name)}); dlg.close(); render(); toast('Aus dem Profil gelöst.'); }
-    else if (act==='ln-set'){ const c=$('#ln-'+b.dataset.i).value; if(!c)return; await relink(name,c); render(); toast('Zuordnung gespeichert.'); }
+    else if (act==='mg'){
+      const src=$('#mg-src').value, dst=$('#mg-dst').value, twink=$('#mg-mode').value==='twink';
+      if (!src || !dst || src===dst){ toast('Bitte zwei verschiedene Einträge wählen.'); return; }
+      b.disabled=true; await mergePlayers(src,dst,twink); render(); toast(`${src} gehört jetzt zu ${dst}.`);
+    }
+    else if (act==='ln-del'){ const l=S.links[b.dataset.uid]; await saveLink(b.dataset.uid,{dn:l.dn, pid:null}); render(); toast('Verknüpfung gelöst.'); }
     else if (act==='rh-fetch'){ b.disabled=true; await fetchRosters($('#rh-links').value); b.disabled=false; }
     else if (act==='import'){ b.disabled=true; await doImport(); }
     else if (act==='presence') await edit(raid, r=>{ r.roster[name].present=!r.roster[name].present; r.roster[name].manual=true; return r; });
@@ -537,15 +574,7 @@ document.addEventListener('click', async ev=>{
     else if (act==='a-del'){ await edit(raid, r=>{ r.awards[id].del=true; return r; }); dlg.close(); toast('Eintrag ausgeblendet.'); }
     else if (act==='r-save'){ const title=$('#r-title').value.trim()||'Raid', size=Number($('#r-size').value); await edit(raid, r=>({...r,title,size})); dlg.close(); }
     else if (act==='r-roster'){ await addRoster(raid,$('#r-roster').value); dlg.close(); }
-    else if (act==='r-merge'){
-      const from=$('#r-from').value, to=$('#r-to').value; if (from===to) return;
-      const fromDn=S.raids.find(x=>x.id===raid)?.roster?.[from]?.dn;
-      await edit(raid, r=>{ const p=r.roster[from]; delete r.roster[from];
-        if (to){ r.roster[to]={...p, ...(r.roster[to]||{}), present:!!(p?.present||r.roster[to]?.present)}; for (const a of Object.values(r.awards)) if (a.w===from) a.w=to; }
-        return r; });
-      if (to && fromDn) await relink(fromDn, to);
-      dlg.close(); toast('Kader aktualisiert.');
-    }
+    else if (act==='r-remove'){ const from=$('#r-from').value; await edit(raid, r=>{ delete r.roster[from]; return r; }); dlg.close(); toast('Aus dem Kader entfernt.'); }
     else if (act==='m-save'){ await setDoc(doc(db,'members',mid(name)),{cls:$('#m-cls').value,main:$('#m-main').value,off:$('#m-off').value,alias:$('#m-alias').value.trim()}); dlg.close(); toast('Gespeichert.'); }
     else if (act==='ed-add'){ const m=$('#ed-mail').value.trim().toLowerCase(); if(!/^\S+@\S+\.\S+$/.test(m)){toast('Bitte eine gültige E-Mail eingeben.');return;} await setDoc(doc(db,'editors',m),{added:Date.now()}); await loadEditors(); }
     else if (act==='ed-del'){ await deleteDoc(doc(db,'editors',mail)); await loadEditors(); }
@@ -555,7 +584,7 @@ document.addEventListener('click', async ev=>{
     b.disabled=false;
   }
 });
-document.addEventListener('change', e=>{ if(e.target.id==='f-by'){S.by=e.target.value;render();} if(e.target.id==='f-st'){S.st=e.target.value;render();} if(e.target.id==='f-roll'){S.roll=e.target.value;render();} if(e.target.id==='f-size'){S.size=e.target.value;render();} if(e.target.id==='f-cls'){S.cls=e.target.value;render();} });
+document.addEventListener('change', e=>{ if(e.target.id==='mg-src' && e.target.value) $('#mg-mode').value=isReal(e.target.value)?'twink':'alias'; if(e.target.id==='f-by'){S.by=e.target.value;render();} if(e.target.id==='f-st'){S.st=e.target.value;render();} if(e.target.id==='f-roll'){S.roll=e.target.value;render();} if(e.target.id==='f-size'){S.size=e.target.value;render();} if(e.target.id==='f-cls'){S.cls=e.target.value;render();} });
 document.addEventListener('input', e=>{ if(e.target.id==='f-q'){S.q=e.target.value;render();} });
 document.addEventListener('toggle', e=>{ const id=e.target.dataset?.id; if(e.target.matches?.('details.raid')) e.target.open?S.open.add(id):S.open.delete(id); }, true);
 addEventListener('hashchange', render);
