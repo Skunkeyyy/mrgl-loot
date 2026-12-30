@@ -95,6 +95,8 @@ async function mergePlayers(src, dst, asTwink){
       return x;
     });
   }
+  const sp=special();
+  if (Object.values(sp.has).some(l=>l.includes(src))) await saveSpecial({items:sp.items, has:Object.fromEntries(Object.entries(sp.has).map(([k,l])=>[k,[...new Set(l.map(n=>n===src?dst:n))]]))});
   const m=S.members[dst]||{}, alias=[...new Set([...(m.alias||'').split(',').map(v=>v.trim()), src].filter(Boolean))].join(', ');
   await setDoc(doc(db,'members',mid(dst)),{cls:m.cls||'', main:m.main||'', off:m.off||'', alias});
   if (S.members[src]){ await deleteDoc(doc(db,'members',mid(src))); delete S.members[src]; }
@@ -164,6 +166,52 @@ const streakPill = m => m.streak>=3 ? `<span class="pill bad">${m.streak} Raids 
 const specText = n => { const m=S.members[n]||{}; if (m.main||m.off) return `${esc(m.main||'–')}${m.off?` <span class="muted">/ ${esc(m.off)}</span>`:''}`;
   const rh=sortedRaids().reverse().map(r=>r.roster?.[n]?.spec).find(Boolean);
   return rh ? `${esc(rh)} <span class="muted">(Raid-Helper)</span>` : '<span class="muted">–</span>'; };
+
+/* ---------- Besondere Items ---------- */
+// Liste und Häkchen von Hand liegen in members/_special.
+const SPECIAL = [{id:17966, name:'Rucksack aus Onyxias Haut'},{id:18423, name:'Onyxias Kopf'}];
+const special = () => ({ items: S.special?.items || SPECIAL, has: S.special?.has || {} });
+const saveSpecial = v => setDoc(doc(db,'members','_special'), v);
+function specialView(){
+  const {items,has}=special();
+  const raids=sortedRaids(), seen={};
+  for (const r of raids){
+    for (const [n,p] of Object.entries(r.roster||{})) if (p.present) seen[n]=(seen[n]||0)+1;
+    for (const a of awardsOf(r)) if (a.roll!=='DE') seen[a.w] ||= 0;
+  }
+  const q=norm(S.q||'');
+  const show = n => (S.cls==='all' || classOf(n)===S.cls) && (!q || norm(n).includes(q));
+  const chip = (n, extra, act, id, title) => S.editor && act
+    ? `<button class="who c-${classOf(n)}" data-act="${act}" data-id="${id}" data-name="${esc(n)}" title="${title}">${esc(n)}${extra}</button>`
+    : `<span class="who c-${classOf(n)}">${esc(n)}${extra}</span>`;
+  const panels=items.map(it=>{
+    const got={};
+    for (const r of raids) for (const a of awardsOf(r)) if (Number(a.item)===it.id && a.roll!=='DE') got[a.w]=r.day;
+    const manual=(has[it.id]||[]).filter(n=>!got[n]);
+    const all=[...new Set([...Object.keys(seen), ...Object.keys(got), ...manual])];
+    const yes=all.filter(n=>got[n]||manual.includes(n)), no=all.filter(n=>!got[n]&&!manual.includes(n));
+    const byName=(a,b)=>a.localeCompare(b,'de');
+    const yesChips=yes.filter(show).sort(byName).map(n=>got[n]
+      ? chip(n, ` <span class="muted">${got[n].slice(8)}.${got[n].slice(5,7)}.</span>`)
+      : chip(n, ' <span class="muted">✓ von Hand</span>', 'sp-unmark', it.id, 'Häkchen entfernen')).join('');
+    const noChips=no.filter(show).sort((a,b)=>(seen[b]||0)-(seen[a]||0)||byName(a,b)).map(n=>chip(n, ` <span class="muted">${seen[n]||0}×</span>`, 'sp-mark', it.id, 'Als „hat es schon“ abhaken')).join('');
+    return `<section class="panel" style="margin-bottom:14px">
+      <div class="bar"><h2 style="margin:0">${itemLink({item:it.id,name:it.name})}</h2>
+        <span class="pill ok">${yes.length} haben es</span><span class="pill warn">${no.length} noch nicht</span>
+        ${S.editor?`<button data-act="sp-del" data-id="${it.id}" title="Item aus dieser Übersicht entfernen">Entfernen</button>`:''}</div>
+      <h3>Schon bekommen</h3><div class="chips">${yesChips||'<span class="muted">niemand</span>'}</div>
+      <h3>Noch nicht</h3><div class="chips">${noChips||'<span class="muted">niemand</span>'}</div></section>`;
+  }).join('');
+  const have=new Set(items.map(i=>i.id)), loot=new Map();
+  for (const r of raids) for (const a of awardsOf(r)) if (!have.has(Number(a.item))) loot.set(Number(a.item), a.name);
+  const options=[...loot].sort((a,b)=>a[1].localeCompare(b[1],'de')).map(([id,n])=>`<option value="${id}">${esc(n)}</option>`).join('');
+  return `<div class="bar">
+    <select id="f-cls" aria-label="Klasse"><option value="all">alle Klassen</option>${Object.entries(CLASS).map(([k,v])=>`<option value="${k}" ${S.cls===k?'selected':''}>${v}</option>`).join('')}</select>
+    <input id="f-q" type="search" placeholder="Spieler suchen" aria-label="Suchen" value="${esc(S.q)}">
+    ${S.editor?`<select id="sp-new" aria-label="Item hinzufügen"><option value="">Item aus dem Loot wählen …</option>${options}</select><button data-act="sp-add">Hinzufügen</button>`:''}</div>
+  <p class="muted">Je Charakter. Gezählt werden alle, die bei einem Raid dabei waren; die Zahl hinter dem Namen ist die Anzahl der Raids.${S.editor?' Wer ein Item schon vor der Erfassung bekommen hat: unter „Noch nicht“ auf den Namen klicken.':''}</p>
+  ${panels||'<p class="empty">Noch keine Items ausgewählt.</p>'}`;
+}
 
 /* ---------- Ansichten ---------- */
 function filterBar(){
@@ -298,7 +346,7 @@ function render(){
   if (!S.loaded) return;
   // Eingaben im Import-Feld beim Neuzeichnen behalten
   const keep=$('#imp')?.value, links=$('#rh-links')?.value, log=$('#rh-log')?.innerHTML, wcl=$('#wcl')?.value, wlog=$('#wcl-log')?.innerHTML, focus=document.activeElement?.id;
-  view.innerHTML = tab==='raids'?raidsView() : tab==='verwaltung'?adminView() : tab==='spieler'?playersView() : overview();
+  view.innerHTML = tab==='raids'?raidsView() : tab==='items'?specialView() : tab==='verwaltung'?adminView() : tab==='spieler'?playersView() : overview();
   applySort(view);
   if ($('#f-size')){ if ($('#f-by')){ $('#f-by').value=S.by; $('#f-st').value=S.st; } if ($('#f-roll')) $('#f-roll').value=S.roll; $('#f-size').value=S.size; $('#f-cls').value=S.cls; }
   if (keep && $('#imp')) $('#imp').value=keep;
@@ -627,6 +675,13 @@ document.addEventListener('click', async ev=>{
     if (act==='login') await signInWithPopup(auth,new GoogleAuthProvider());
     else if (act==='logout') await signOut(auth);
     else if (act==='close') dlg.close();
+    else if (act==='sp-mark' || act==='sp-unmark'){
+      const v=special(), list=new Set(v.has[id]||[]); act==='sp-mark' ? list.add(name) : list.delete(name);
+      await saveSpecial({items:v.items, has:{...v.has, [id]:[...list]}}); toast(act==='sp-mark' ? `${name} abgehakt.` : `Häkchen bei ${name} entfernt.`); }
+    else if (act==='sp-add'){
+      const sel=$('#sp-new'), v=special(); if (!sel.value) return;
+      await saveSpecial({items:[...v.items,{id:Number(sel.value), name:sel.options[sel.selectedIndex].text}], has:v.has}); }
+    else if (act==='sp-del'){ const v=special(); await saveSpecial({items:v.items.filter(i=>i.id!==Number(id)), has:v.has}); }
     else if (act==='member') memberDlg(name);
     else if (act==='rolls') rollsDlg(raid,id);
     else if (act==='discord'){ await navigator.clipboard.writeText(discordText()); toast('Kopiert. In Discord einfügen.'); }
@@ -687,4 +742,4 @@ onAuthStateChanged(auth, async user=>{
 const fail = err => { console.error(err); view.innerHTML='<p class="empty">Die Raid-Daten konnten nicht geladen werden. Bitte Seite neu laden.</p>'; };
 onSnapshot(collection(db,'raids'), s=>{ S.raids=s.docs.map(d=>({id:d.id,...d.data()})); S.loaded=true; loadItems(); render(); }, fail);
 onSnapshot(collection(db,'profiles'), s=>{ S.profiles=Object.fromEntries(s.docs.map(d=>[d.id,d.data()])); render(); }, fail);
-onSnapshot(collection(db,'members'), s=>{ S.members=Object.fromEntries(s.docs.map(d=>[unmid(d.id),d.data()])); render(); }, fail);
+onSnapshot(collection(db,'members'), s=>{ const all=Object.fromEntries(s.docs.map(d=>[unmid(d.id),d.data()])); S.special=all._special; delete all._special; S.members=all; render(); }, fail);
