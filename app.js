@@ -262,7 +262,7 @@ function raidsView(){
     const roster=Object.entries(r.roster||{}).sort((a,b)=>classOf(a[0]).localeCompare(classOf(b[0]))||a[0].localeCompare(b[0],'de'));
     const n=roster.filter(([,p])=>p.present).length;
     const open=filtered || S.open.has(r.id) || (!S.open.size && i===0);
-    return `<details class="panel raid" data-id="${esc(r.id)}" ${open?'open':''}><summary>${esc(niceDay(r.day))} · ${esc(r.title)} <span class="pill">${r.size}er</span> <span class="muted">${n} dabei · ${awardsOf(r).length} Vergaben</span></summary>
+    return `<details class="panel raid" data-id="${esc(r.id)}" ${open?'open':''}><summary>${esc(niceDay(r.day))} · ${esc(r.title)} <span class="pill">${r.size}er</span> ${n>r.size?`<span class="pill bad" title="${n-r.size} mehr als für den Raid vorgesehen. Anwesenheit prüfen.">❗ ${n}/${r.size} dabei</span>`:`<span class="muted">${n}/${r.size} dabei</span>`} <span class="muted">· ${awardsOf(r).length} Vergaben</span></summary>
     <div class="roster">${roster.map(([name,p])=> S.editor
         ? `<button class="who c-${classOf(name)} ${p.present?'':'out'}" data-act="presence" data-raid="${esc(r.id)}" data-name="${esc(name)}" title="Anwesenheit umschalten${p.note?' · '+esc(p.note):''}">${esc(name)}</button>`
         : `<span class="who c-${classOf(name)} ${p.present?'':'out'}" title="${esc(p.note||'')}">${esc(name)}</span>`).join('')}</div>
