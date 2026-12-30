@@ -161,6 +161,9 @@ function stats(){
   return Object.values(M).map(m=>({...m, cls:classOf(m.name), total:m.ms+m.os}));
 }
 const label = m => `<button class="link c-${m.cls}" data-act="member" data-name="${esc(m.name)}">${esc(m.label)}</button>${m.chars.length>1?`<div class="muted">${m.chars.map(c=>`<span class="c-${classOf(c)}">${esc(c)}</span>`).join(', ')}</div>`:''}`;
+// „Zuletzt erhalten“ zeigt nur Items, die auch zählen.
+const lastCell = m => { const a=m.items.filter(counts).at(-1), d=a?.raid.day;
+  return `<td data-v="${esc(d||'')}">${a?`${itemLink(a)} <span class="muted">${esc(d.slice(8))}.${esc(d.slice(5,7))}.</span>`:'<span class="muted">noch nichts</span>'}</td>`; };
 const streakPill = m => m.streak>=3 ? `<span class="pill bad">${m.streak} Raids in Folge leer</span>`
   : m.streak===2 ? `<span class="pill warn">2 Raids in Folge leer</span>` : '';
 const specText = n => { const m=S.members[n]||{}; if (m.main||m.off) return `${esc(m.main||'–')}${m.off?` <span class="muted">/ ${esc(m.off)}</span>`:''}`;
@@ -238,7 +241,7 @@ function overview(){
       <div class="chips">${care.map(m=>`<span class="who">${label(m)} ${streakPill(m)}</span>`).join('')}</div></section>` : '')
     + (list.length ? `<div class="panel scroll"><table data-t="over"><thead><tr><th>Spieler</th><th>Klasse</th><th>Main / Off Spec</th><th>Raids dabei</th><th>Main Spec</th><th>Off Spec</th><th>Zuletzt erhalten</th><th>Status</th></tr></thead><tbody>
       ${list.map(m=>`<tr class="${m.streak>=3?'s3':m.streak===2?'s2':''}"><td data-v="${esc(m.label)}">${label(m)}</td><td class="c-${m.cls}">${CLASS[m.cls]||'?'}</td><td>${specText(m.name)}</td><td>${m.attended}</td><td>${m.ms}</td><td>${m.os}</td>
-      <td data-v="${esc(m.last||'')}">${m.items.length?`${itemLink(m.items.at(-1))} <span class="muted">${esc(m.last.slice(8))}.${esc(m.last.slice(5,7))}.</span>`:'<span class="muted">noch nichts</span>'}</td><td data-v="${m.streak}">${streakPill(m)}</td></tr>`).join('')}
+      ${lastCell(m)}<td data-v="${m.streak}">${streakPill(m)}</td></tr>`).join('')}
       </tbody></table></div>` : `<p class="empty">${all.length?'Niemand passt zu diesen Filtern.':'Noch keine Einträge.'}</p>`);
 }
 function raidsView(){
