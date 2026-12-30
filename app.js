@@ -100,6 +100,27 @@ async function mergePlayers(src, dst, asTwink){
   if (S.members[src]){ await deleteDoc(doc(db,'members',mid(src))); delete S.members[src]; }
 }
 
+/* ---------- Was zählt als Loot? ---------- */
+// Für „leer ausgegangen“ zählt nur epische Ausrüstung für Main Spec: kein Off Spec, keine grünen
+// oder blauen Items, keine Taschen, keine Rezepte oder Bücher. Der Onyxia-Kopf zählt (Quest gibt Gear).
+// a.counts überschreibt das von Hand.
+const ITEMS = (()=>{ try{ return JSON.parse(localStorage.getItem('items')||'{}'); }catch{ return {}; } })();
+const pending = new Set();
+const RECIPE = /^(Rezept|Muster|Pläne|Formel|Bauplan|Anleitung|Handbuch|Foliant|Vorlage|Schnittmuster|Buch)\b/;
+function loadItems(){
+  const need=[...new Set(S.raids.flatMap(r=>Object.values(r.awards||{}).map(a=>Number(a.item))))].filter(id=>id && !ITEMS[id] && !pending.has(id));
+  if (!need.length) return;
+  need.forEach(id=>pending.add(id));
+  Promise.all(need.map(async id=>{
+    try{
+      const j=await (await fetch(`https://nether.wowhead.com/tooltip/item/${id}?dataEnv=16&locale=3`)).json();
+      if (typeof j.quality==='number') ITEMS[id]={ q:j.quality, bag:/Platz (Behälter|Tasche)/.test(j.tooltip||''), recipe:RECIPE.test(j.name||'') };
+    }catch(e){ console.warn('Item nicht ladbar', id, e); }
+  })).then(()=>{ try{ localStorage.setItem('items',JSON.stringify(ITEMS)); }catch{} render(); });
+}
+const isGear = a => { const i=ITEMS[a.item]; return !i || (i.q>=4 && !i.bag && !i.recipe); };
+const counts = a => a.roll!=='DE' && (a.counts ?? (a.roll==='MS' && isGear(a)));
+
 /* ---------- Auswertung ---------- */
 const sortedRaids = () => [...S.raids].sort((a,b)=> a.day.localeCompare(b.day) || a.id.localeCompare(b.id));
 const awardsOf = r => Object.values(r.awards||{}).filter(a=>!a.del).sort((a,b)=>a.ts-b.ts);
@@ -120,14 +141,14 @@ function stats(){
   const M = {};
   const get = c => {
     const k=keyOf(c);
-    if (!M[k]){ const pr=S.by==='player'?profileOf(c):null; M[k]={ key:k, name:pr?pr.chars[0]:c, label:pr&&pr.chars.length>1?pr.name:c, chars:pr?pr.chars:[c], attended:0, ms:0, os:0, items:[], streak:0, dry:0, last:null }; }
+    if (!M[k]){ const pr=S.by==='player'?profileOf(c):null; M[k]={ key:k, name:pr?pr.chars[0]:c, label:pr&&pr.chars.length>1?pr.name:c, chars:pr?pr.chars:[c], attended:0, ms:0, os:0, gear:0, items:[], streak:0, dry:0, last:null }; }
     return M[k];
   };
   for (const r of sortedRaids().filter(r=>S.size==='all' || String(r.size)===S.size)){
     const got = new Set(), here = new Map();
     for (const a of awardsOf(r)){
       if (a.roll==='DE') continue;
-      const m=get(a.w); got.add(m.key); m.items.push({...a, raid:r}); a.roll==='OS'? m.os++ : m.ms++; m.last=r.day;
+      const m=get(a.w); if (counts(a)){ got.add(m.key); m.gear++; } m.items.push({...a, raid:r}); a.roll==='OS'? m.os++ : m.ms++; m.last=r.day;
     }
     for (const [n,p] of Object.entries(r.roster||{})) if (p.present){ const m=get(n); here.set(m.key,m); }
     for (const m of here.values()){
@@ -152,7 +173,7 @@ function filterBar(){
     <input id="f-q" type="search" placeholder="Spieler oder Item suchen" aria-label="Suchen" value="${esc(S.q)}">
     ${(location.hash||'#uebersicht')==='#raids'
       ? `<select id="f-roll" aria-label="Vergabeart"><option value="all">alle Vergaben</option><option value="MS">Main Spec</option><option value="OS">Off Spec</option><option value="DE">entzaubert</option><option value="bis">nur BiS</option><option value="trade">nur getauscht</option></select>`
-      : `<select id="f-st" aria-label="Status"><option value="all">jeder Status</option><option value="dry">2+ Raids in Folge leer</option><option value="none">noch nie etwas bekommen</option><option value="got">schon etwas bekommen</option></select>
+      : `<select id="f-st" aria-label="Status"><option value="all">jeder Status</option><option value="dry">2+ Raids in Folge leer</option><option value="none">noch nie Main-Spec-Gear</option><option value="got">schon Main-Spec-Gear</option></select>
     <select id="f-by" aria-label="Zählweise"><option value="player">je Spieler (mit Twinks)</option><option value="char">je Charakter</option></select>`}
     <button data-act="discord">Für Discord kopieren</button>
   </div>`;
@@ -160,12 +181,12 @@ function filterBar(){
 function overview(){
   const q=norm(S.q);
   const all=stats();
-  const byStatus={all:()=>true, dry:m=>m.streak>=2, none:m=>!m.total, got:m=>m.total>0}[S.st];
+  const byStatus={all:()=>true, dry:m=>m.streak>=2, none:m=>!m.gear, got:m=>m.gear>0}[S.st];
   const list=all.filter(m=>byStatus(m) && (S.cls==='all'||m.cls===S.cls) && (!q || norm(m.label).includes(q) || m.chars.some(c=>norm(c).includes(q)) || m.items.some(i=>norm(i.name).includes(q))))
     .sort((a,b)=> b.streak-a.streak || a.total-b.total || a.label.localeCompare(b.label,'de'));
   const care=all.filter(m=>m.streak>=2).sort((a,b)=>b.streak-a.streak);
   return filterBar() + (care.length ? `<section class="panel care"><h3>Im nächsten Raid gern bedenken</h3>
-      <p>Mehrere Raids dabei und nichts bekommen. Wenn ihr ein Item nicht dringend braucht, gebt es gern an diese Leute weiter.</p>
+      <p>Mehrere Raids dabei und kein episches Main-Spec-Item bekommen. Wenn ihr etwas nicht dringend braucht, gebt es gern an diese Leute weiter.</p>
       <div class="chips">${care.map(m=>`<span class="who">${label(m)} ${streakPill(m)}</span>`).join('')}</div></section>` : '')
     + (list.length ? `<div class="panel scroll"><table data-t="over"><thead><tr><th>Spieler</th><th>Klasse</th><th>Main / Off Spec</th><th>Raids dabei</th><th>Main Spec</th><th>Off Spec</th><th>Zuletzt erhalten</th><th>Status</th></tr></thead><tbody>
       ${list.map(m=>`<tr class="${m.streak>=3?'s3':m.streak===2?'s2':''}"><td data-v="${esc(m.label)}">${label(m)}</td><td class="c-${m.cls}">${CLASS[m.cls]||'?'}</td><td>${specText(m.name)}</td><td>${m.attended}</td><td>${m.ms}</td><td>${m.os}</td>
@@ -192,7 +213,7 @@ function raidsView(){
         : `<span class="who c-${classOf(name)} ${p.present?'':'out'}" title="${esc(p.note||'')}">${esc(name)}</span>`).join('')}</div>
     ${S.editor?`<div class="bar"><button data-act="raid-edit" data-raid="${esc(r.id)}">Raid bearbeiten / Kader ergänzen</button></div>`:''}
     <div class="scroll"><table data-t="raid"><thead><tr><th>Item</th><th>An</th><th>Art</th><th>Würfe</th>${S.editor?'<th data-nosort></th>':''}</tr></thead><tbody>
-    ${rows.map(a=>`<tr><td>${a.bis?'<span title="Als BiS markiert">★</span> ':''}${itemLink(a)}</td>
+    ${rows.map(a=>`<tr><td>${a.bis?'<span title="Als BiS markiert">★</span> ':''}${itemLink(a)}${a.roll==='MS'&&!counts(a)?' <span class="muted">(zählt nicht)</span>':''}</td>
       <td>${a.roll==='DE'?'<span class="muted">entzaubert</span>':who(a.w)}${a.orig?`<div class="muted">getauscht, zuerst an ${esc(a.orig)}</div>`:''}</td>
       <td>${a.roll==='OS'?'<span class="pill os">Off Spec</span>':a.roll==='DE'?'<span class="pill">DE</span>':'<span class="pill ok">Main Spec</span>'}</td>
       <td class="muted" data-v="${(a.rolls||[]).length}">${(a.rolls||[]).length?`<button class="link muted" data-act="rolls" data-raid="${esc(r.id)}" data-id="${esc(a.id)}">${a.rolls.length} ansehen</button>`:'–'}</td>
@@ -510,7 +531,8 @@ function awardDlg(rid,id){
   openDlg(`<h2 style="margin-top:0">${esc(a.name)}</h2>
     <div class="bar"><label>Empfänger <select id="a-w">${names.map(n=>`<option ${n===a.w?'selected':''}>${esc(n)}</option>`).join('')}</select></label>
     <label>Art <select id="a-roll"><option value="MS">Main Spec</option><option value="OS">Off Spec</option><option value="DE">entzaubert</option></select></label>
-    <label><input type="checkbox" id="a-bis" ${a.bis?'checked':''}> BiS</label></div>
+    <label><input type="checkbox" id="a-bis" ${a.bis?'checked':''}> BiS</label>
+    <label>Zählt als Loot <select id="a-counts"><option value="">automatisch</option><option value="1" ${a.counts===true?'selected':''}>ja</option><option value="0" ${a.counts===false?'selected':''}>nein</option></select></label></div>
     <div class="bar"><button class="primary" data-act="a-save" data-raid="${esc(rid)}" data-id="${esc(id)}">Speichern</button>
     <button data-act="a-del" data-raid="${esc(rid)}" data-id="${esc(id)}">Eintrag ausblenden</button></div>`);
   $('#a-roll').value=a.roll;
@@ -536,7 +558,7 @@ function rollsDlg(rid,id){
 function discordText(){
   const care=stats().filter(m=>m.streak>=2).sort((a,b)=>b.streak-a.streak);
   const url=location.origin+location.pathname;
-  return care.length ? `**Im nächsten Raid gern bedenken** (mehrere Raids dabei, nichts bekommen):\n${care.map(m=>`• ${m.label} – ${m.streak} Raids`).join('\n')}\nAlle Infos: ${url}` : `Aktuell ist niemand mehrere Raids in Folge leer ausgegangen. Übersicht: ${url}`;
+  return care.length ? `**Im nächsten Raid gern bedenken** (mehrere Raids dabei, kein episches Main-Spec-Item):\n${care.map(m=>`• ${m.label} – ${m.streak} Raids`).join('\n')}\nAlle Infos: ${url}` : `Aktuell ist niemand mehrere Raids in Folge leer ausgegangen. Übersicht: ${url}`;
 }
 
 /* ---------- Ereignisse ---------- */
@@ -566,10 +588,10 @@ document.addEventListener('click', async ev=>{
     else if (act==='award') awardDlg(raid,id);
     else if (act==='raid-edit') raidDlg(raid);
     else if (act==='a-save'){
-      const w=$('#a-w').value, roll=$('#a-roll').value, bis=$('#a-bis').checked;
+      const w=$('#a-w').value, roll=$('#a-roll').value, bis=$('#a-bis').checked, c=$('#a-counts').value;
       await edit(raid, r=>{ const a=r.awards[id];
         if (roll!=='DE' && w!==a.w){ const orig=a.orig||a.w; a.w=w; a.wc=r.roster[w]?.cls||''; if (w===orig) delete a.orig; else if(!isDE(orig)) a.orig=orig; }
-        a.roll=roll; a.bis=bis; return r; });
+        a.roll=roll; a.bis=bis; if (c) a.counts=c==='1'; else delete a.counts; return r; });
       dlg.close(); toast('Gespeichert.');
     }
     else if (act==='a-del'){ await edit(raid, r=>{ r.awards[id].del=true; return r; }); dlg.close(); toast('Eintrag ausgeblendet.'); }
@@ -604,6 +626,6 @@ onAuthStateChanged(auth, async user=>{
   render();
 });
 const fail = err => { console.error(err); view.innerHTML='<p class="empty">Die Raid-Daten konnten nicht geladen werden. Bitte Seite neu laden.</p>'; };
-onSnapshot(collection(db,'raids'), s=>{ S.raids=s.docs.map(d=>({id:d.id,...d.data()})); S.loaded=true; render(); }, fail);
+onSnapshot(collection(db,'raids'), s=>{ S.raids=s.docs.map(d=>({id:d.id,...d.data()})); S.loaded=true; loadItems(); render(); }, fail);
 onSnapshot(collection(db,'profiles'), s=>{ S.profiles=Object.fromEntries(s.docs.map(d=>[d.id,d.data()])); render(); }, fail);
 onSnapshot(collection(db,'members'), s=>{ S.members=Object.fromEntries(s.docs.map(d=>[unmid(d.id),d.data()])); render(); }, fail);
