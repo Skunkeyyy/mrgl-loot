@@ -332,6 +332,21 @@ async function fetchEvent(id){
   if (!res.ok) throw new Error('Raid-Helper antwortet mit '+res.status);
   return res.json();
 }
+// Die veröffentlichte Aufstellung geht vor; wer nur angemeldet war, zählt zunächst nicht als dabei.
+// Plätze ohne Discord-ID sind freie Platzhalter.
+async function fetchRoster(eid){
+  const event=await fetchEvent(eid), signed=fromEvent(event);
+  let slots=[];
+  try{
+    const res=await fetch('https://raid-helper.dev/api/v4/comps/'+eid);
+    if (res.ok) slots=((await res.json()).slots||[]).filter(x=>/^\d{17,20}$/.test(x.userId));
+  }catch(e){ console.warn('Keine Aufstellung', e); }
+  if (!slots.length) return { event, list:signed, info:`${signed.length} Anmeldungen (keine Aufstellung veröffentlicht).` };
+  const lineup=fromEvent({ signUps:slots });
+  const inLineup=new Set(lineup.map(x=>x.uid));
+  const rest=signed.filter(x=>!inLineup.has(x.uid)).map(x=>({...x, status:'extra'}));
+  return { event, list:[...lineup, ...rest], info:`${lineup.length} in der Aufstellung, ${rest.length} weitere nur angemeldet.` };
+}
 function knownNames(){
   const s=new Set(Object.keys(S.members));
   for (const r of S.raids) Object.keys(r.roster||{}).forEach(n=>s.add(n));
@@ -387,8 +402,8 @@ async function applyRoster(id, list, names){
       found.push({x,n,known});
       const p=r.roster[n];
       if (p){ if(!p.cls && x.cls) p.cls=x.cls; if(x.spec) p.spec=x.spec; if(x.uid) p.dn=x.name; continue; }
-      r.roster[n]={ present: !['bench','tentative'].includes(x.status), src:'raidhelper', ...(x.uid?{dn:x.name}:{}), ...(x.cls?{cls:x.cls}:{}), ...(x.spec?{spec:x.spec}:{}),
-        ...(x.status?{note:{bench:'Bank',tentative:'Vielleicht',late:'Verspätet'}[x.status]}:{}) };
+      r.roster[n]={ present: !['bench','tentative','extra'].includes(x.status), src:'raidhelper', ...(x.uid?{dn:x.name}:{}), ...(x.cls?{cls:x.cls}:{}), ...(x.spec?{spec:x.spec}:{}),
+        ...(x.status?{note:{bench:'Bank',tentative:'Vielleicht',late:'Verspätet',extra:'angemeldet, nicht in der Aufstellung'}[x.status]}:{}) };
     }
     return r;
   });
@@ -404,11 +419,11 @@ async function applyRoster(id, list, names){
 }
 async function addRoster(id, text){
   let list;
-  try { list = /raid-helper|^\s*\d{17,20}\s*$/.test(text) && !text.trim().startsWith('{') ? fromEvent(await fetchEvent(eventIds(text)[0])) : parseRoster(text); }
+  try { list = /raid-helper|^\s*\d{17,20}\s*$/.test(text) && !text.trim().startsWith('{') ? (await fetchRoster(eventIds(text)[0])).list : parseRoster(text); }
   catch(e){ toast('Kader nicht lesbar: '+e.message); return; }
   if (!list.length){ toast('Keine Namen gefunden.'); return; }
   await applyRoster(id, list, charNames());
-  toast(`${list.length} Anmeldungen übernommen.`);
+  toast(`${list.length} Namen übernommen.`);
 }
 async function fetchRosters(text){
   const ids=eventIds(text);
@@ -416,12 +431,12 @@ async function fetchRosters(text){
   const names=charNames(), log=[];
   for (const eid of ids){
     try{
-      const j=await fetchEvent(eid);
+      const {event:j, list, info}=await fetchRoster(eid);
       const day=String(j.date).split('-').reverse().map(x=>x.padStart(2,'0')).join('-');
       const raid=S.raids.find(r=>r.day===day);
       if (!raid){ log.push(`${j.title}: kein importierter Raid an diesem Tag, erst den Gargul-Export einlesen.`); continue; }
-      const list=fromEvent(j), fresh=await applyRoster(raid.id, list, names);
-      log.push(`${j.title}: ${list.length} Anmeldungen.${fresh.length?' Ohne passenden Charakter aus dem Loot: '+fresh.join(', '):''}`);
+      const fresh=await applyRoster(raid.id, list, names);
+      log.push(`${j.title}: ${info}${fresh.length?' Ohne passenden Charakter aus dem Loot: '+fresh.join(', '):''}`);
     }catch(e){ console.error(e); log.push(`Event ${eid}: ${e.message}`); }
   }
   const out=$('#rh-log'); if (out) out.innerHTML=log.map(l=>`<p>${esc(l)}</p>`).join('');
@@ -467,7 +482,7 @@ function raidDlg(rid){
   openDlg(`<h2 style="margin-top:0">${esc(niceDay(r.day))}</h2>
     <div class="bar"><input id="r-title" aria-label="Raidname" value="${esc(r.title)}"><select id="r-size" aria-label="Raidgröße"><option value="20">20er</option><option value="40">40er</option></select>
       <button class="primary" data-act="r-save" data-raid="${esc(rid)}">Speichern</button></div>
-    <h3>Kader ergänzen</h3><p class="muted">Raid-Helper-Link einfügen oder Namen, einer pro Zeile. Bank und „Vielleicht“ zählen zunächst als nicht dabei.</p>
+    <h3>Kader ergänzen</h3><p class="muted">Raid-Helper-Link einfügen oder Namen, einer pro Zeile. Bei einem Link gilt die veröffentlichte Aufstellung, sonst die Anmeldungen.</p>
     <textarea id="r-roster" aria-label="Kader"></textarea>
     <div class="bar"><button data-act="r-roster" data-raid="${esc(rid)}">Kader übernehmen</button></div>
     <h3>Namen zusammenführen oder entfernen</h3>
