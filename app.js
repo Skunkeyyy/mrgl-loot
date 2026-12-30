@@ -89,7 +89,7 @@ async function mergePlayers(src, dst, asTwink){
       const a=x.roster[src];
       if (a){
         const b=x.roster[dst]; delete x.roster[src];
-        x.roster[dst]=b ? {...a, ...b, present:!!(a.present||b.present), src:(a.src==='gargul'||b.src==='gargul')?'gargul':b.src} : a;
+        x.roster[dst]=b ? {...a, ...b, present: b.manual ? b.present : a.manual ? a.present : !!(a.present||b.present), ...((a.manual||b.manual)?{manual:true}:{}), src:(a.src==='gargul'||b.src==='gargul')?'gargul':b.src} : a;
       }
       for (const w of Object.values(x.awards)) if (w.w===src) w.w=dst;
       return x;
