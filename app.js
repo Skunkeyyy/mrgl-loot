@@ -256,6 +256,7 @@ function playersView(){
     <p class="muted">Gilt für alle Raids. „Anderer Name“: zum Beispiel „Per“ ist Elanri selbst. „Twink“: ein zweiter Charakter derselben Person.</p>
     <div class="bar"><label>Eintrag <select id="mg-src">${options}</select></label>
     <label>gehört zu <select id="mg-dst">${options}</select></label>
+    <input id="mg-new" placeholder="oder neuer Charaktername" aria-label="Neuer Charaktername">
     <label>als <select id="mg-mode"><option value="alias">anderer Name</option><option value="twink">Twink</option></select></label>
     <button class="primary" data-act="mg">Zusammenlegen</button></div></section>
   <section class="panel" style="margin-top:14px"><h2 style="margin-top:0">Alle Spieler</h2>
@@ -554,7 +555,7 @@ document.addEventListener('click', async ev=>{
     else if (act==='pf-name'){ const v=$('#pf-name').value.trim(); if(!v)return; const id=await ensureProfile(name); await saveProfile(id,{...S.profiles[id], name:v}); toast('Gespeichert.'); render(); }
     else if (act==='pf-del'){ const p=profileOf(name); await saveProfile(p.id,{name:p.name, chars:p.chars.filter(c=>c!==name)}); dlg.close(); render(); toast('Aus dem Profil gelöst.'); }
     else if (act==='mg'){
-      const src=$('#mg-src').value, dst=$('#mg-dst').value, twink=$('#mg-mode').value==='twink';
+      const src=$('#mg-src').value, dst=$('#mg-new').value.trim()||$('#mg-dst').value, twink=$('#mg-mode').value==='twink';
       if (!src || !dst || src===dst){ toast('Bitte zwei verschiedene Einträge wählen.'); return; }
       b.disabled=true; await mergePlayers(src,dst,twink); render(); toast(`${src} gehört jetzt zu ${dst}.`);
     }
