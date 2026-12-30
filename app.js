@@ -236,9 +236,13 @@ function overview(){
   const list=all.filter(m=>byStatus(m) && (S.cls==='all'||m.cls===S.cls) && (!q || norm(m.label).includes(q) || m.chars.some(c=>norm(c).includes(q)) || m.items.some(i=>norm(i.name).includes(q))))
     .sort((a,b)=> b.streak-a.streak || a.total-b.total || a.label.localeCompare(b.label,'de'));
   const care=all.filter(m=>m.streak>=2).sort((a,b)=>b.streak-a.streak);
+  const never=all.filter(m=>!m.gear && m.attended>0).sort((a,b)=>b.attended-a.attended || a.label.localeCompare(b.label,'de'));
   return filterBar() + (care.length ? `<section class="panel care"><h3>Im nächsten Raid gern bedenken</h3>
       <p>Mehrere Raids dabei und kein episches Main-Spec-Item bekommen. Wenn ihr etwas nicht dringend braucht, gebt es gern an diese Leute weiter.</p>
       <div class="chips">${care.map(m=>`<span class="who">${label(m)} ${streakPill(m)}</span>`).join('')}</div></section>` : '')
+    + (never.length ? `<section class="panel never"><h3>Noch ganz ohne Loot</h3>
+      <p>Schon dabei gewesen, aber noch nie ein episches Main-Spec-Item bekommen.</p>
+      <div class="chips">${never.map(m=>`<span class="who">${label(m)} <span class="pill">${m.attended} ${m.attended===1?'Raid':'Raids'} dabei</span></span>`).join('')}</div></section>` : '')
     + (list.length ? `<div class="panel scroll"><table data-t="over"><thead><tr><th>Spieler</th><th>Klasse</th><th>Main / Off Spec</th><th>Raids dabei</th><th>Main Spec</th><th>Off Spec</th><th>Zuletzt erhalten</th><th>Status</th></tr></thead><tbody>
       ${list.map(m=>`<tr class="${m.streak>=3?'s3':m.streak===2?'s2':''}"><td data-v="${esc(m.label)}">${label(m)}</td><td class="c-${m.cls}">${CLASS[m.cls]||'?'}</td><td>${specText(m.name)}</td><td>${m.attended}</td><td>${m.ms}</td><td>${m.os}</td>
       ${lastCell(m)}<td data-v="${m.streak}">${streakPill(m)}</td></tr>`).join('')}
