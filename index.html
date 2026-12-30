@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Raid-Loot · Mrgl Mrgl und Partner</title>
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;800&family=Source+Sans+3:wght@400;600;700&display=swap">
+<link rel="stylesheet" href="style.css">
+<script>window.whTooltips={colorLinks:true,iconizeLinks:true,iconSize:'small',renameLinks:false};</script>
+<script src="https://wow.zamimg.com/js/tooltips.js" async></script>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <span class="guild">Mrgl Mrgl und Partner</span>
+    <h1>Raid-Loot</h1>
+  </div>
+  <div id="auth"></div>
+</header>
+<nav id="tabs">
+  <a href="#uebersicht">Übersicht</a>
+  <a href="#raids">Raids</a>
+  <a href="#verwaltung" id="tab-admin" hidden>Verwaltung</a>
+</nav>
+<main id="view"><p class="empty">Lade Raid-Daten …</p></main>
+<dialog id="dlg"></dialog>
+<div id="toast" role="status"></div>
+<footer>Daten aus Gargul und Raid-Helper · Item-Infos von <a href="https://www.wowhead.com/forever" target="_blank" rel="noopener">Wowhead Forever</a></footer>
+<script type="module" src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,359 @@
+import { initializeApp } from "https://www.gstatic.com/firebasejs/11.10.0/firebase-app.js";
+import { getFirestore, collection, doc, onSnapshot, runTransaction, setDoc, deleteDoc, getDoc, getDocs } from "https://www.gstatic.com/firebasejs/11.10.0/firebase-firestore.js";
+import { getAuth, GoogleAuthProvider, signInWithPopup, signOut, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.10.0/firebase-auth.js";
+
+// Web-Konfiguration ist öffentlich; Schreibrechte regeln die Firestore-Regeln.
+const app = initializeApp({
+  apiKey: "AIzaSyDG_yT6CGJjxemhOSCB9tBA0byODzdyDs0",
+  authDomain: "mrgl-loot.firebaseapp.com",
+  projectId: "mrgl-loot",
+  storageBucket: "mrgl-loot.firebasestorage.app",
+  messagingSenderId: "271110250304",
+  appId: "1:271110250304:web:ba4ad7e58e63e319a364a5"
+});
+const db = getFirestore(app), auth = getAuth(app);
+
+/* ---------- Konstanten ---------- */
+const CLASS = { warrior:'Krieger', paladin:'Paladin', hunter:'Jäger', rogue:'Schurke', priest:'Priester', shaman:'Schamane', mage:'Magier', warlock:'Hexenmeister', druid:'Druide' };
+const CLASS_ID = { 1:'warrior', 2:'paladin', 3:'hunter', 4:'rogue', 5:'priest', 7:'shaman', 8:'mage', 9:'warlock', 11:'druid' };
+const SPECS = {
+  warrior:['Waffen','Furor','Schutz'], paladin:['Heilig','Schutz','Vergeltung'], hunter:['Tierherrschaft','Treffsicherheit','Überleben'],
+  rogue:['Meucheln','Kampf','Täuschung'], priest:['Disziplin','Heilig','Schatten'], shaman:['Elementar','Verstärkung','Wiederherstellung'],
+  mage:['Arkan','Feuer','Frost'], warlock:['Gebrechen','Dämonologie','Zerstörung'], druid:['Gleichgewicht','Wildheit (Katze)','Wildheit (Bär)','Wiederherstellung']
+};
+
+/* ---------- Zustand ---------- */
+const S = { raids:[], members:{}, user:null, editor:false, owner:false, editors:[], size:'all', cls:'all', q:'', open:new Set(), loaded:false, pending:null };
+const $ = (s, r=document) => r.querySelector(s);
+const view = $('#view'), dlg = $('#dlg');
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const toast = m => { const t=$('#toast'); t.textContent=m; t.classList.add('show'); clearTimeout(t._x); t._x=setTimeout(()=>t.classList.remove('show'),4500); };
+const dayFmt = new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Berlin'});
+// Vergaben nach Mitternacht (bis 6 Uhr) zählen zum Vorabend.
+const raidDay = ts => dayFmt.format(new Date((ts - 6*3600)*1000));
+const niceDay = d => new Date(d+'T12:00:00Z').toLocaleDateString('de-DE',{weekday:'short',day:'2-digit',month:'2-digit',year:'numeric',timeZone:'UTC'});
+const isDE = n => /^\|de\|$|disenchant/i.test(n);
+const norm = n => String(n).normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^\p{L}\p{N} ]/gu,' ').replace(/\s+/g,' ').trim();
+
+/* ---------- Auswertung ---------- */
+const sortedRaids = () => [...S.raids].sort((a,b)=> a.day.localeCompare(b.day) || a.id.localeCompare(b.id));
+const awardsOf = r => Object.values(r.awards||{}).filter(a=>!a.del).sort((a,b)=>a.ts-b.ts);
+
+function classOf(name){
+  if (S.members[name]?.cls) return S.members[name].cls;
+  for (const r of S.raids) if (r.roster?.[name]?.cls) return r.roster[name].cls;
+  for (const r of S.raids) for (const a of Object.values(r.awards||{})){
+    if (a.w===name && a.wc && !a.orig) return a.wc;
+    const roll=(a.rolls||[]).find(x=>x.p===name); if (roll?.k) return roll.k;
+  }
+  return 'unknown';
+}
+const who = (name) => `<button class="link c-${classOf(name)}" data-act="member" data-name="${esc(name)}">${esc(name)}</button>`;
+const itemLink = a => `<a class="item" href="https://www.wowhead.com/forever/item=${Number(a.item)}" target="_blank" rel="noopener">${esc(a.name)}</a>`;
+
+function stats(){
+  const M = {};
+  const get = n => M[n] ||= { name:n, attended:0, ms:0, os:0, items:[], streak:0, dry:0, last:null };
+  for (const r of sortedRaids().filter(r=>S.size==='all' || String(r.size)===S.size)){
+    const got = {};
+    for (const a of awardsOf(r)){
+      if (a.roll==='DE') continue;
+      got[a.w]=true;
+      const m=get(a.w); m.items.push({...a, raid:r}); a.roll==='OS'? m.os++ : m.ms++; m.last=r.day;
+    }
+    for (const [n,p] of Object.entries(r.roster||{})){
+      if (!p.present) continue;
+      const m=get(n); m.attended++;
+      if (got[n]) m.streak=0; else { m.streak++; m.dry++; }
+    }
+  }
+  return Object.values(M).map(m=>({...m, cls:classOf(m.name), total:m.ms+m.os}));
+}
+const streakPill = m => m.streak>=3 ? `<span class="pill bad">${m.streak} Raids in Folge leer</span>`
+  : m.streak===2 ? `<span class="pill warn">2 Raids in Folge leer</span>` : '';
+const specText = n => { const m=S.members[n]||{}; return (m.main||m.off) ? `${esc(m.main||'–')}${m.off?` <span class="muted">/ ${esc(m.off)}</span>`:''}` : '<span class="muted">–</span>'; };
+
+/* ---------- Ansichten ---------- */
+function filterBar(){
+  return `<div class="bar">
+    <select id="f-size" aria-label="Raidgröße"><option value="all">20er und 40er</option><option value="20">nur 20er</option><option value="40">nur 40er</option></select>
+    <select id="f-cls" aria-label="Klasse"><option value="all">alle Klassen</option>${Object.entries(CLASS).map(([k,v])=>`<option value="${k}">${v}</option>`).join('')}</select>
+    <input id="f-q" type="search" placeholder="Spieler oder Item suchen" aria-label="Suchen" value="${esc(S.q)}">
+    <button data-act="discord">Für Discord kopieren</button>
+  </div>`;
+}
+function overview(){
+  const q=norm(S.q);
+  const all=stats();
+  const list=all.filter(m=>(S.cls==='all'||m.cls===S.cls) && (!q || norm(m.name).includes(q) || m.items.some(i=>norm(i.name).includes(q))))
+    .sort((a,b)=> b.streak-a.streak || a.total-b.total || a.name.localeCompare(b.name,'de'));
+  const care=all.filter(m=>m.streak>=2).sort((a,b)=>b.streak-a.streak);
+  return filterBar() + (care.length ? `<section class="panel care"><h3>Diesmal gern bedacht</h3>
+      <p>Mehrere Raids dabei und nichts bekommen. Wenn ihr ein Item nicht dringend braucht, gebt es gern an diese Leute weiter.</p>
+      <div class="chips">${care.map(m=>`<span class="who">${who(m.name)} ${streakPill(m)}</span>`).join('')}</div></section>` : '')
+    + (list.length ? `<div class="panel scroll"><table><thead><tr><th>Spieler</th><th>Klasse</th><th>Main / Off Spec</th><th>Raids dabei</th><th>Main Spec</th><th>Off Spec</th><th>Zuletzt erhalten</th><th>Status</th></tr></thead><tbody>
+      ${list.map(m=>`<tr class="${m.streak>=3?'s3':m.streak===2?'s2':''}"><td>${who(m.name)}</td><td class="c-${m.cls}">${CLASS[m.cls]||'?'}</td><td>${specText(m.name)}</td><td>${m.attended}</td><td>${m.ms}</td><td>${m.os}</td>
+      <td>${m.items.length?itemLink(m.items.at(-1)):'<span class="muted">noch nichts</span>'}</td><td>${streakPill(m)}</td></tr>`).join('')}
+      </tbody></table></div>` : `<p class="empty">Noch keine Einträge.</p>`);
+}
+function raidsView(){
+  const q=norm(S.q);
+  const list=sortedRaids().reverse().filter(r=>S.size==='all'||String(r.size)===S.size);
+  if (!list.length) return filterBar()+'<p class="empty">Noch keine Raids importiert.</p>';
+  return filterBar()+list.map((r,i)=>{
+    const rows=awardsOf(r).filter(a=>(S.cls==='all'||classOf(a.w)===S.cls) && (!q || norm(a.name).includes(q) || norm(a.w).includes(q)));
+    const roster=Object.entries(r.roster||{}).sort((a,b)=>classOf(a[0]).localeCompare(classOf(b[0]))||a[0].localeCompare(b[0],'de'));
+    const n=roster.filter(([,p])=>p.present).length;
+    const open=S.open.has(r.id) || (!S.open.size && i===0);
+    return `<details class="panel raid" data-id="${esc(r.id)}" ${open?'open':''}><summary>${esc(niceDay(r.day))} · ${esc(r.title)} <span class="pill">${r.size}er</span> <span class="muted">${n} dabei · ${awardsOf(r).length} Vergaben</span></summary>
+    <div class="roster">${roster.map(([name,p])=> S.editor
+        ? `<button class="who c-${classOf(name)} ${p.present?'':'out'}" data-act="presence" data-raid="${esc(r.id)}" data-name="${esc(name)}" title="Anwesenheit umschalten${p.note?' · '+esc(p.note):''}">${esc(name)}</button>`
+        : `<span class="who c-${classOf(name)} ${p.present?'':'out'}" title="${esc(p.note||'')}">${esc(name)}</span>`).join('')}</div>
+    ${S.editor?`<div class="bar"><button data-act="raid-edit" data-raid="${esc(r.id)}">Raid bearbeiten / Kader ergänzen</button></div>`:''}
+    <div class="scroll"><table><thead><tr><th>Item</th><th>An</th><th>Art</th><th>Würfe</th>${S.editor?'<th></th>':''}</tr></thead><tbody>
+    ${rows.map(a=>`<tr><td>${a.bis?'<span title="Als BiS markiert">★</span> ':''}${itemLink(a)}</td>
+      <td>${a.roll==='DE'?'<span class="muted">entzaubert</span>':who(a.w)}${a.orig?`<div class="muted">getauscht, zuerst an ${esc(a.orig)}</div>`:''}</td>
+      <td>${a.roll==='OS'?'<span class="pill os">Off Spec</span>':a.roll==='DE'?'<span class="pill">DE</span>':'<span class="pill ok">Main Spec</span>'}</td>
+      <td class="muted">${(a.rolls||[]).length?`<button class="link muted" data-act="rolls" data-raid="${esc(r.id)}" data-id="${esc(a.id)}">${a.rolls.length} ansehen</button>`:'–'}</td>
+      ${S.editor?`<td><button data-act="award" data-raid="${esc(r.id)}" data-id="${esc(a.id)}">Ändern</button></td>`:''}</tr>`).join('')}
+    </tbody></table></div></details>`;
+  }).join('');
+}
+function adminView(){
+  if (!S.editor) return '<p class="empty">Zum Pflegen bitte anmelden. Freigeschaltet sind die Gildenleitung und eingetragene Gildenräte.</p>';
+  return `<section class="panel"><h2 style="margin-top:0">1. Gargul-Export einlesen</h2>
+    <p class="muted">Im Spiel <b>/gl export</b>, Format „Detailliert (JSON)“. Mehrere Raidtage auf einmal sind möglich. Schon vorhandene Vergaben werden übersprungen, deine Änderungen bleiben erhalten.</p>
+    <textarea id="imp" placeholder='[{"awardedTo":"…"}]' aria-label="Gargul-Export"></textarea>
+    <div class="bar"><button class="primary" data-act="parse">Export prüfen</button></div>
+    <div id="preview"></div></section>
+  <section class="panel" style="margin-top:14px"><h2 style="margin-top:0">2. Kader je Raid ergänzen</h2>
+    <p class="muted">Unter <a href="#raids">Raids</a> beim jeweiligen Raid auf „Raid bearbeiten / Kader ergänzen“. Ein Klick auf einen Namen schaltet dabei / nicht dabei um.</p></section>
+  ${S.owner?`<section class="panel" style="margin-top:14px"><h2 style="margin-top:0">Gildenrat freischalten</h2>
+    <div class="bar"><input id="ed-mail" type="email" placeholder="Google-E-Mail-Adresse" aria-label="E-Mail"><button data-act="ed-add">Freischalten</button></div>
+    ${S.editors.length?S.editors.map(e=>`<div class="bar"><span>${esc(e)}</span><button data-act="ed-del" data-mail="${esc(e)}">Entfernen</button></div>`).join(''):'<p class="muted">Bisher nur du.</p>'}</section>`:''}`;
+}
+
+function render(){
+  const tab=(location.hash.slice(1)||'uebersicht');
+  document.querySelectorAll('#tabs a').forEach(a=>a.classList.toggle('on',a.hash==='#'+tab));
+  $('#tab-admin').hidden=!S.editor;
+  $('#auth').innerHTML = S.user ? `<span class="muted">${esc(S.user.displayName||S.user.email)}${S.editor?'':' · nur Ansicht'}</span> <button data-act="logout">Abmelden</button>` : '<button data-act="login">Anmelden zum Pflegen</button>';
+  if (!S.loaded) return;
+  // Eingaben im Import-Feld beim Neuzeichnen behalten
+  const keep=$('#imp')?.value, focus=document.activeElement?.id;
+  view.innerHTML = tab==='raids'?raidsView() : tab==='verwaltung'?adminView() : overview();
+  if ($('#f-size')){ $('#f-size').value=S.size; $('#f-cls').value=S.cls; }
+  if (keep && $('#imp')) $('#imp').value=keep;
+  if (focus==='f-q'){ const f=$('#f-q'); f.focus(); f.setSelectionRange(f.value.length,f.value.length); }
+  window.$WowheadPower?.refreshLinks?.();
+}
+
+/* ---------- Import ---------- */
+function parseGargul(text){
+  const t=text.trim(); const list=JSON.parse(t.slice(t.indexOf('['), t.lastIndexOf(']')+1));
+  if (!Array.isArray(list)) throw new Error('keine Liste');
+  const days={};
+  for (const e of list){
+    if (!e.timestamp || !e.awardedTo || !e.itemID || !e.checksum) continue;
+    const d=raidDay(e.timestamp);
+    const g=days[d] ||= { day:d, awards:{}, roster:{} };
+    const rolls=(e.Rolls||[]).map(x=>({p:x.player, c:x.classification||'', k:x.class||'', a:x.amount}));
+    g.awards[e.checksum]={ id:String(e.checksum), item:e.itemID, name:String(e.itemLink||'').replace(/^.*?\[|\].*$/g,''), ts:e.timestamp,
+      w:e.awardedTo, wc:CLASS_ID[e.winnerClass]||'', roll:isDE(e.awardedTo)?'DE':(e.OS?'OS':'MS'), rolls };
+    const seen=(n,k)=>{ if(!n||isDE(n))return; const p=g.roster[n] ||= {present:true, src:'gargul'}; if(k) p.cls=k; };
+    seen(e.awardedBy); rolls.forEach(x=>seen(x.p,x.k)); seen(e.awardedTo, CLASS_ID[e.winnerClass]);
+  }
+  return Object.values(days).sort((a,b)=>a.day.localeCompare(b.day));
+}
+function showPreview(){
+  try { S.pending=parseGargul($('#imp').value); }
+  catch(err){ toast('Das ist kein gültiger JSON-Export: '+err.message); return; }
+  if (!S.pending.length){ toast('Keine Vergaben im Text gefunden.'); return; }
+  $('#preview').innerHTML = S.pending.map((g,i)=>{
+    const ex=S.raids.find(r=>r.day===g.day);
+    const ony=Object.values(g.awards).some(a=>a.item===18423);
+    const neu=Object.keys(g.awards).filter(k=>!S.raids.some(r=>r.awards?.[k])).length;
+    return `<div class="bar"><b>${esc(niceDay(g.day))}</b><span class="muted">${neu} neue Vergaben, ${Object.keys(g.roster).length} Namen gesehen</span>
+      ${ex?`<span class="pill">wird ergänzt: ${esc(ex.title)}</span>`:`<input data-i="${i}" class="p-title" aria-label="Raidname" value="${ony?'Onyxias Hort':'Hyjal Summit'}">
+      <select data-i="${i}" class="p-size" aria-label="Raidgröße"><option value="20" ${ony?'':'selected'}>20er</option><option value="40" ${ony?'selected':''}>40er</option></select>`}</div>`;
+  }).join('') + '<button class="primary" data-act="import">Importieren</button>';
+}
+const raidRef = id => doc(db,'raids',id);
+const edit = (id, fn) => runTransaction(db, async tx => {
+  const snap=await tx.get(raidRef(id)); const data=snap.exists()?snap.data():null;
+  const next=fn(data); if (next) tx.set(raidRef(id), next);
+});
+async function doImport(){
+  // Eingaben vorab lesen: jedes Speichern zeichnet die Seite neu.
+  const jobs=S.pending.map((g,i)=>({ g, title:$(`.p-title[data-i="${i}"]`)?.value.trim() || 'Raid', size:Number($(`.p-size[data-i="${i}"]`)?.value || 20) }));
+  $('#imp').value='';
+  for (const {g,title,size} of jobs){
+    const id=S.raids.find(r=>r.day===g.day)?.id || g.day;
+    await edit(id, old => {
+      const r=old || { day:g.day, title, size, awards:{}, roster:{} };
+      for (const [k,a] of Object.entries(g.awards)) if (!r.awards[k]) r.awards[k]=a;
+      for (const [n,p] of Object.entries(g.roster)){
+        const hit=r.roster[n];
+        if (!hit) r.roster[n]=p; else { if(p.cls) hit.cls=p.cls; }
+      }
+      return r;
+    });
+  }
+  S.pending=null; toast('Import gespeichert.'); location.hash='raids';
+}
+
+/* ---------- Kader aus Raid-Helper ---------- */
+const RH_CLASS = Object.fromEntries(Object.keys(CLASS).map(k=>[k,k]));
+function parseRoster(text){
+  const t=text.trim();
+  if (t.startsWith('{')){
+    const j=JSON.parse(t); const s=j.signUps||j.signups||[];
+    return s.map(x=>{
+      const cn=String(x.className||'').toLowerCase(), spec=String(x.specName||'');
+      const status=['absence','tentative','bench','late'].find(v=>v===cn)||'';
+      let cls=RH_CLASS[cn]||'';
+      if (!cls && cn==='tank') cls=/guardian|bear/i.test(spec)?'druid':/protection1/i.test(spec)?'paladin':/protection/i.test(spec)?'warrior':'';
+      return { name:x.name, cls, status };
+    }).filter(x=>x.name && x.status!=='absence');
+  }
+  return t.split(/\n|,|;/).map(n=>({name:n.replace(/^\s*[\d.)-]+\s*/,'').trim(), cls:'', status:''})).filter(x=>x.name);
+}
+function knownNames(){
+  const s=new Set(Object.keys(S.members));
+  for (const r of S.raids) Object.keys(r.roster||{}).forEach(n=>s.add(n));
+  return [...s];
+}
+function matchName(raw, names){
+  const base=norm(raw.split(/[|/(\[]/)[0]);
+  if (!base) return raw.trim();
+  const exact=names.find(n=>norm(n)===base); if (exact) return exact;
+  const first=names.filter(n=>norm(n).split(' ')[0]===base.split(' ')[0]);
+  return first.length===1 ? first[0] : raw.trim();
+}
+async function addRoster(id, text){
+  let list; try { list=parseRoster(text); } catch(e){ toast('Kader nicht lesbar: '+e.message); return; }
+  if (!list.length){ toast('Keine Namen gefunden.'); return; }
+  const names=knownNames();
+  await edit(id, r => {
+    for (const x of list){
+      const n=matchName(x.name, names);
+      const p=r.roster[n];
+      if (p){ if(!p.cls && x.cls) p.cls=x.cls; continue; }
+      r.roster[n]={ present: !['bench','tentative'].includes(x.status), src:'raidhelper', ...(x.cls?{cls:x.cls}:{}),
+        ...(x.status?{note:{bench:'Bank',tentative:'Vielleicht',late:'Verspätet'}[x.status]}:{}) };
+    }
+    return r;
+  });
+  toast(`${list.length} Anmeldungen übernommen.`);
+}
+
+/* ---------- Dialoge ---------- */
+function openDlg(html){ dlg.innerHTML=html+'<div class="bar" style="margin:14px 0 0"><button data-act="close">Schließen</button></div>'; dlg.showModal(); window.$WowheadPower?.refreshLinks?.(); }
+function memberDlg(name){
+  const m=stats().find(x=>x.name===name) || {items:[],attended:0,ms:0,os:0,streak:0};
+  const cls=classOf(name), mm=S.members[name]||{};
+  const specOpts=v=>'<option value="">–</option>'+(SPECS[cls]||[]).map(s=>`<option ${s===v?'selected':''}>${s}</option>`).join('');
+  openDlg(`<h2 style="margin-top:0" class="c-${cls}">${esc(name)}</h2>
+    <p class="muted">${CLASS[cls]||'Klasse unbekannt'} · ${m.attended} Raids dabei · ${m.ms} Main Spec · ${m.os} Off Spec ${streakPill(m)}</p>
+    ${S.editor?`<div class="bar"><label>Klasse <select id="m-cls"><option value="">automatisch</option>${Object.entries(CLASS).map(([k,v])=>`<option value="${k}" ${mm.cls===k?'selected':''}>${v}</option>`).join('')}</select></label>
+      <label>Main <select id="m-main">${specOpts(mm.main)}</select></label><label>Off <select id="m-off">${specOpts(mm.off)}</select></label>
+      <button class="primary" data-act="m-save" data-name="${esc(name)}">Speichern</button></div>`:`<p>Main / Off Spec: ${specText(name)}</p>`}
+    <p><a href="https://wowtbc.gg/" target="_blank" rel="noopener">BiS-Listen auf wowtbc.gg</a></p>
+    <table class="items"><tbody>${[...m.items].reverse().map(a=>`<tr><td>${a.bis?'★ ':''}${itemLink(a)}</td><td>${a.roll==='OS'?'Off Spec':'Main Spec'}</td><td class="muted">${esc(niceDay(a.raid.day))}</td></tr>`).join('')||'<tr><td class="muted">Noch keine Items.</td></tr>'}</tbody></table>`);
+}
+function awardDlg(rid,id){
+  const r=S.raids.find(x=>x.id===rid), a=r.awards[id];
+  const names=Object.keys(r.roster).sort((x,y)=>x.localeCompare(y,'de'));
+  if (a.roll!=='DE' && !names.includes(a.w)) names.push(a.w);
+  openDlg(`<h2 style="margin-top:0">${esc(a.name)}</h2>
+    <div class="bar"><label>Empfänger <select id="a-w">${names.map(n=>`<option ${n===a.w?'selected':''}>${esc(n)}</option>`).join('')}</select></label>
+    <label>Art <select id="a-roll"><option value="MS">Main Spec</option><option value="OS">Off Spec</option><option value="DE">entzaubert</option></select></label>
+    <label><input type="checkbox" id="a-bis" ${a.bis?'checked':''}> BiS</label></div>
+    <div class="bar"><button class="primary" data-act="a-save" data-raid="${esc(rid)}" data-id="${esc(id)}">Speichern</button>
+    <button data-act="a-del" data-raid="${esc(rid)}" data-id="${esc(id)}">Eintrag ausblenden</button></div>`);
+  $('#a-roll').value=a.roll;
+}
+function raidDlg(rid){
+  const r=S.raids.find(x=>x.id===rid);
+  openDlg(`<h2 style="margin-top:0">${esc(niceDay(r.day))}</h2>
+    <div class="bar"><input id="r-title" aria-label="Raidname" value="${esc(r.title)}"><select id="r-size" aria-label="Raidgröße"><option value="20">20er</option><option value="40">40er</option></select>
+      <button class="primary" data-act="r-save" data-raid="${esc(rid)}">Speichern</button></div>
+    <h3>Kader ergänzen</h3><p class="muted">Raid-Helper-Event als JSON einfügen oder Namen, einer pro Zeile. Bank und „Vielleicht“ zählen zunächst als nicht dabei.</p>
+    <textarea id="r-roster" aria-label="Kader"></textarea>
+    <div class="bar"><button data-act="r-roster" data-raid="${esc(rid)}">Kader übernehmen</button></div>
+    <h3>Namen zusammenführen oder entfernen</h3>
+    <div class="bar"><select id="r-from" aria-label="Name">${Object.keys(r.roster).sort().map(n=>`<option>${esc(n)}</option>`).join('')}</select>
+      <select id="r-to" aria-label="Ziel"><option value="">aus Kader entfernen</option>${knownNames().sort().map(n=>`<option>${esc(n)}</option>`).join('')}</select>
+      <button data-act="r-merge" data-raid="${esc(rid)}">Ausführen</button></div>`);
+  $('#r-size').value=String(r.size);
+}
+function rollsDlg(rid,id){
+  const a=S.raids.find(x=>x.id===rid).awards[id];
+  openDlg(`<h2 style="margin-top:0">${esc(a.name)}</h2><table><thead><tr><th>Spieler</th><th>Art</th><th>Wurf</th></tr></thead><tbody>${[...a.rolls].sort((x,y)=>x.c.localeCompare(y.c)||y.a-x.a).map(x=>`<tr><td class="c-${esc(x.k)}">${esc(x.p)}</td><td>${x.c==='OS'?'Off Spec':x.c==='MS'?'Main Spec':esc(x.c)}</td><td>${Number(x.a)}</td></tr>`).join('')}</tbody></table>`);
+}
+function discordText(){
+  const care=stats().filter(m=>m.streak>=2).sort((a,b)=>b.streak-a.streak);
+  const url=location.origin+location.pathname;
+  return care.length ? `**Diesmal gern bedacht** (mehrere Raids dabei, nichts bekommen):\n${care.map(m=>`• ${m.name} – ${m.streak} Raids`).join('\n')}\nAlle Infos: ${url}` : `Aktuell ist niemand mehrere Raids in Folge leer ausgegangen. Übersicht: ${url}`;
+}
+
+/* ---------- Ereignisse ---------- */
+document.addEventListener('click', async ev=>{
+  const b=ev.target.closest('[data-act]'); if(!b) return;
+  const {act,name,raid,id,mail}=b.dataset;
+  try{
+    if (act==='login') await signInWithPopup(auth,new GoogleAuthProvider());
+    else if (act==='logout') await signOut(auth);
+    else if (act==='close') dlg.close();
+    else if (act==='member') memberDlg(name);
+    else if (act==='rolls') rollsDlg(raid,id);
+    else if (act==='discord'){ await navigator.clipboard.writeText(discordText()); toast('Kopiert. In Discord einfügen.'); }
+    else if (act==='parse') showPreview();
+    else if (act==='import'){ b.disabled=true; await doImport(); }
+    else if (act==='presence') await edit(raid, r=>{ r.roster[name].present=!r.roster[name].present; return r; });
+    else if (act==='award') awardDlg(raid,id);
+    else if (act==='raid-edit') raidDlg(raid);
+    else if (act==='a-save'){
+      const w=$('#a-w').value, roll=$('#a-roll').value, bis=$('#a-bis').checked;
+      await edit(raid, r=>{ const a=r.awards[id];
+        if (roll!=='DE' && w!==a.w){ const orig=a.orig||a.w; a.w=w; a.wc=r.roster[w]?.cls||''; if (w===orig) delete a.orig; else if(!isDE(orig)) a.orig=orig; }
+        a.roll=roll; a.bis=bis; return r; });
+      dlg.close(); toast('Gespeichert.');
+    }
+    else if (act==='a-del'){ await edit(raid, r=>{ r.awards[id].del=true; return r; }); dlg.close(); toast('Eintrag ausgeblendet.'); }
+    else if (act==='r-save'){ const title=$('#r-title').value.trim()||'Raid', size=Number($('#r-size').value); await edit(raid, r=>({...r,title,size})); dlg.close(); }
+    else if (act==='r-roster'){ await addRoster(raid,$('#r-roster').value); dlg.close(); }
+    else if (act==='r-merge'){
+      const from=$('#r-from').value, to=$('#r-to').value; if (from===to) return;
+      await edit(raid, r=>{ const p=r.roster[from]; delete r.roster[from];
+        if (to){ r.roster[to]={...p, ...(r.roster[to]||{}), present:!!(p?.present||r.roster[to]?.present)}; for (const a of Object.values(r.awards)) if (a.w===from) a.w=to; }
+        return r; });
+      dlg.close(); toast('Kader aktualisiert.');
+    }
+    else if (act==='m-save'){ await setDoc(doc(db,'members',name),{cls:$('#m-cls').value,main:$('#m-main').value,off:$('#m-off').value}); dlg.close(); toast('Gespeichert.'); }
+    else if (act==='ed-add'){ const m=$('#ed-mail').value.trim().toLowerCase(); if(!/^\S+@\S+\.\S+$/.test(m)){toast('Bitte eine gültige E-Mail eingeben.');return;} await setDoc(doc(db,'editors',m),{added:Date.now()}); await loadEditors(); }
+    else if (act==='ed-del'){ await deleteDoc(doc(db,'editors',mail)); await loadEditors(); }
+  }catch(err){
+    console.error(err);
+    toast(err.code==='permission-denied'?'Dafür fehlt dir die Freischaltung.':'Das hat nicht geklappt: '+(err.code||err.message));
+    b.disabled=false;
+  }
+});
+document.addEventListener('change', e=>{ if(e.target.id==='f-size'){S.size=e.target.value;render();} if(e.target.id==='f-cls'){S.cls=e.target.value;render();} });
+document.addEventListener('input', e=>{ if(e.target.id==='f-q'){S.q=e.target.value;render();} });
+document.addEventListener('toggle', e=>{ const id=e.target.dataset?.id; if(e.target.matches?.('details.raid')) e.target.open?S.open.add(id):S.open.delete(id); }, true);
+addEventListener('hashchange', render);
+
+/* ---------- Daten ---------- */
+async function loadEditors(){ S.editors=(await getDocs(collection(db,'editors'))).docs.map(d=>d.id); S.owner=true; render(); }
+onAuthStateChanged(auth, async user=>{
+  S.user=user; S.editor=false; S.owner=false; S.editors=[];
+  if (user){
+    try { await loadEditors(); S.editor=true; }
+    catch { try { S.editor=(await getDoc(doc(db,'editors',user.email.toLowerCase()))).exists(); } catch {} }
+  }
+  render();
+});
+const fail = err => { console.error(err); view.innerHTML='<p class="empty">Die Raid-Daten konnten nicht geladen werden. Bitte Seite neu laden.</p>'; };
+onSnapshot(collection(db,'raids'), s=>{ S.raids=s.docs.map(d=>({id:d.id,...d.data()})); S.loaded=true; render(); }, fail);
+onSnapshot(collection(db,'members'), s=>{ S.members=Object.fromEntries(s.docs.map(d=>[d.id,d.data()])); render(); }, fail);
