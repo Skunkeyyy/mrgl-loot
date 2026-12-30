@@ -34,7 +34,7 @@ const RH_SPEC = {
 const mid = n => n.replace(/\//g,'∕'), unmid = n => n.replace(/∕/g,'/');
 
 /* ---------- Zustand ---------- */
-const S = { raids:[], members:{}, user:null, editor:false, owner:false, editors:[], size:'all', cls:'all', q:'', open:new Set(), loaded:false, pending:null };
+const S = { raids:[], members:{}, profiles:{}, links:{}, by:'player', user:null, editor:false, owner:false, editors:[], size:'all', cls:'all', q:'', open:new Set(), loaded:false, pending:null };
 const $ = (s, r=document) => r.querySelector(s);
 const view = $('#view'), dlg = $('#dlg');
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -45,6 +45,42 @@ const raidDay = ts => dayFmt.format(new Date((ts - 6*3600)*1000));
 const niceDay = d => new Date(d+'T12:00:00Z').toLocaleDateString('de-DE',{weekday:'short',day:'2-digit',month:'2-digit',year:'numeric',timeZone:'UTC'});
 const isDE = n => /^\|de\|$|disenchant/i.test(n);
 const norm = n => String(n).normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^\p{L}\p{N} ]/gu,' ').replace(/\s+/g,' ').trim();
+
+/* ---------- Spielerprofile ---------- */
+// profiles: öffentlich {name, chars}. links: nur für Gildenrat, Discord-ID -> {pid, dn}.
+const profileOf = c => { const e=Object.entries(S.profiles).find(([,p])=>p.chars?.includes(c)); return e ? {id:e[0], ...e[1]} : null; };
+const keyOf = c => S.by==='player' ? (profileOf(c)?.id || c) : c;
+const newId = () => 'p'+Math.random().toString(36).slice(2,8)+Date.now().toString(36);
+async function saveProfile(id, data){
+  if (!data.chars.length){ delete S.profiles[id]; return deleteDoc(doc(db,'profiles',id)); }
+  S.profiles[id]=data; await setDoc(doc(db,'profiles',id), data);
+}
+async function saveLink(uid, data){ S.links[uid]=data; await setDoc(doc(db,'links',uid), data); }
+async function ensureProfile(char){
+  const p=profileOf(char); if (p) return p.id;
+  const id=newId(); await saveProfile(id,{name:char, chars:[char]}); return id;
+}
+// Charakter zum Spieler von "base" hinzufügen; hat er schon ein eigenes Profil, werden beide vereint.
+async function addChar(base, char){
+  const id=await ensureProfile(base), other=profileOf(char);
+  if (other?.id===id) return;
+  const me=S.profiles[id];
+  await saveProfile(id,{...me, chars:[...new Set([...me.chars, ...(other?other.chars:[char])])]});
+  if (other){
+    await saveProfile(other.id,{name:other.name, chars:[]});
+    for (const [uid,l] of Object.entries(S.links)) if (l.pid===other.id) await saveLink(uid,{...l, pid:id});
+  }
+}
+// Discord-Namen fest einem Charakter zuordnen und frühere Platzhalter im Kader ersetzen.
+async function relink(dn, char){
+  const pid=await ensureProfile(char);
+  for (const [uid,l] of Object.entries(S.links)) if (l.dn===dn) await saveLink(uid,{dn, pid});
+  for (const r of S.raids){
+    const old=Object.entries(r.roster||{}).filter(([n,p])=>p.dn===dn && n!==char && p.src==='raidhelper');
+    if (!old.length) continue;
+    await edit(r.id, x=>{ for (const [n] of old){ const p=x.roster[n]; delete x.roster[n]; x.roster[char]={...p, ...(x.roster[char]||{}), dn}; } return x; });
+  }
+}
 
 /* ---------- Auswertung ---------- */
 const sortedRaids = () => [...S.raids].sort((a,b)=> a.day.localeCompare(b.day) || a.id.localeCompare(b.id));
@@ -64,22 +100,26 @@ const itemLink = a => `<a class="item" href="https://www.wowhead.com/forever/ite
 
 function stats(){
   const M = {};
-  const get = n => M[n] ||= { name:n, attended:0, ms:0, os:0, items:[], streak:0, dry:0, last:null };
+  const get = c => {
+    const k=keyOf(c);
+    if (!M[k]){ const pr=S.by==='player'?profileOf(c):null; M[k]={ key:k, name:pr?pr.chars[0]:c, label:pr&&pr.chars.length>1?pr.name:c, chars:pr?pr.chars:[c], attended:0, ms:0, os:0, items:[], streak:0, dry:0, last:null }; }
+    return M[k];
+  };
   for (const r of sortedRaids().filter(r=>S.size==='all' || String(r.size)===S.size)){
-    const got = {};
+    const got = new Set(), here = new Map();
     for (const a of awardsOf(r)){
       if (a.roll==='DE') continue;
-      got[a.w]=true;
-      const m=get(a.w); m.items.push({...a, raid:r}); a.roll==='OS'? m.os++ : m.ms++; m.last=r.day;
+      const m=get(a.w); got.add(m.key); m.items.push({...a, raid:r}); a.roll==='OS'? m.os++ : m.ms++; m.last=r.day;
     }
-    for (const [n,p] of Object.entries(r.roster||{})){
-      if (!p.present) continue;
-      const m=get(n); m.attended++;
-      if (got[n]) m.streak=0; else { m.streak++; m.dry++; }
+    for (const [n,p] of Object.entries(r.roster||{})) if (p.present){ const m=get(n); here.set(m.key,m); }
+    for (const m of here.values()){
+      m.attended++;
+      if (got.has(m.key)) m.streak=0; else { m.streak++; m.dry++; }
     }
   }
   return Object.values(M).map(m=>({...m, cls:classOf(m.name), total:m.ms+m.os}));
 }
+const label = m => `<button class="link c-${m.cls}" data-act="member" data-name="${esc(m.name)}">${esc(m.label)}</button>${m.chars.length>1?`<div class="muted">${m.chars.map(c=>`<span class="c-${classOf(c)}">${esc(c)}</span>`).join(', ')}</div>`:''}`;
 const streakPill = m => m.streak>=3 ? `<span class="pill bad">${m.streak} Raids in Folge leer</span>`
   : m.streak===2 ? `<span class="pill warn">2 Raids in Folge leer</span>` : '';
 const specText = n => { const m=S.members[n]||{}; if (m.main||m.off) return `${esc(m.main||'–')}${m.off?` <span class="muted">/ ${esc(m.off)}</span>`:''}`;
@@ -92,20 +132,21 @@ function filterBar(){
     <select id="f-size" aria-label="Raidgröße"><option value="all">20er und 40er</option><option value="20">nur 20er</option><option value="40">nur 40er</option></select>
     <select id="f-cls" aria-label="Klasse"><option value="all">alle Klassen</option>${Object.entries(CLASS).map(([k,v])=>`<option value="${k}">${v}</option>`).join('')}</select>
     <input id="f-q" type="search" placeholder="Spieler oder Item suchen" aria-label="Suchen" value="${esc(S.q)}">
+    <select id="f-by" aria-label="Zählweise"><option value="player">je Spieler (mit Twinks)</option><option value="char">je Charakter</option></select>
     <button data-act="discord">Für Discord kopieren</button>
   </div>`;
 }
 function overview(){
   const q=norm(S.q);
   const all=stats();
-  const list=all.filter(m=>(S.cls==='all'||m.cls===S.cls) && (!q || norm(m.name).includes(q) || m.items.some(i=>norm(i.name).includes(q))))
-    .sort((a,b)=> b.streak-a.streak || a.total-b.total || a.name.localeCompare(b.name,'de'));
+  const list=all.filter(m=>(S.cls==='all'||m.cls===S.cls) && (!q || norm(m.label).includes(q) || m.chars.some(c=>norm(c).includes(q)) || m.items.some(i=>norm(i.name).includes(q))))
+    .sort((a,b)=> b.streak-a.streak || a.total-b.total || a.label.localeCompare(b.label,'de'));
   const care=all.filter(m=>m.streak>=2).sort((a,b)=>b.streak-a.streak);
   return filterBar() + (care.length ? `<section class="panel care"><h3>Diesmal gern bedacht</h3>
       <p>Mehrere Raids dabei und nichts bekommen. Wenn ihr ein Item nicht dringend braucht, gebt es gern an diese Leute weiter.</p>
-      <div class="chips">${care.map(m=>`<span class="who">${who(m.name)} ${streakPill(m)}</span>`).join('')}</div></section>` : '')
+      <div class="chips">${care.map(m=>`<span class="who">${label(m)} ${streakPill(m)}</span>`).join('')}</div></section>` : '')
     + (list.length ? `<div class="panel scroll"><table><thead><tr><th>Spieler</th><th>Klasse</th><th>Main / Off Spec</th><th>Raids dabei</th><th>Main Spec</th><th>Off Spec</th><th>Zuletzt erhalten</th><th>Status</th></tr></thead><tbody>
-      ${list.map(m=>`<tr class="${m.streak>=3?'s3':m.streak===2?'s2':''}"><td>${who(m.name)}</td><td class="c-${m.cls}">${CLASS[m.cls]||'?'}</td><td>${specText(m.name)}</td><td>${m.attended}</td><td>${m.ms}</td><td>${m.os}</td>
+      ${list.map(m=>`<tr class="${m.streak>=3?'s3':m.streak===2?'s2':''}"><td>${label(m)}</td><td class="c-${m.cls}">${CLASS[m.cls]||'?'}</td><td>${specText(m.name)}</td><td>${m.attended}</td><td>${m.ms}</td><td>${m.os}</td>
       <td>${m.items.length?itemLink(m.items.at(-1)):'<span class="muted">noch nichts</span>'}</td><td>${streakPill(m)}</td></tr>`).join('')}
       </tbody></table></div>` : `<p class="empty">Noch keine Einträge.</p>`);
 }
@@ -143,11 +184,21 @@ function adminView(){
     <p class="muted">Raid-Helper-Links einfügen, einen pro Zeile. Zugeordnet wird nach Datum. Unter <a href="#raids">Raids</a> schaltet ein Klick auf einen Namen dabei / nicht dabei um.</p>
     <textarea id="rh-links" placeholder="https://raid-helper.xyz/event/…" aria-label="Raid-Helper-Links"></textarea>
     <div class="bar"><button class="primary" data-act="rh-fetch">Kader holen</button></div><div id="rh-log"></div></section>
+  ${profilePanel()}
   ${S.owner?`<section class="panel" style="margin-top:14px"><h2 style="margin-top:0">Gildenrat freischalten</h2>
     <div class="bar"><input id="ed-mail" type="email" placeholder="Google-E-Mail-Adresse" aria-label="E-Mail"><button data-act="ed-add">Freischalten</button></div>
     ${S.editors.length?S.editors.map(e=>`<div class="bar"><span>${esc(e)}</span><button data-act="ed-del" data-mail="${esc(e)}">Entfernen</button></div>`).join(''):'<p class="muted">Bisher nur du.</p>'}</section>`:''}`;
 }
 
+function profilePanel(){
+  const open=[...new Set(Object.values(S.links).filter(l=>!S.profiles[l.pid]).map(l=>l.dn))].sort();
+  const chars=charNames().sort((a,b)=>a.localeCompare(b,'de'));
+  const list=Object.entries(S.profiles).sort((a,b)=>a[1].name.localeCompare(b[1].name,'de'));
+  return `<section class="panel" style="margin-top:14px"><h2 style="margin-top:0">Spielerprofile</h2>
+    <p class="muted">Einmal zugeordnet, erkennt die Seite jeden an seiner Discord-ID wieder. Twinks ordnest du per Klick auf den Namen zu.</p>
+    ${open.length?`<h3>Noch ohne Charakter</h3>${open.map((dn,i)=>`<div class="bar"><span>${esc(dn)}</span><select id="ln-${i}" aria-label="Charakter für ${esc(dn)}"><option value="">–</option>${chars.map(c=>`<option>${esc(c)}</option>`).join('')}</select><button data-act="ln-set" data-i="${i}" data-name="${esc(dn)}">Zuordnen</button></div>`).join('')}`:''}
+    ${list.length?`<div class="scroll"><table><thead><tr><th>Spieler</th><th>Charaktere</th><th>Discord</th></tr></thead><tbody>${list.map(([id,p])=>`<tr><td>${esc(p.name)}</td><td>${p.chars.map(who).join(', ')}</td><td class="muted">${esc([...new Set(Object.values(S.links).filter(l=>l.pid===id).map(l=>l.dn))].join(', ')||'–')}</td></tr>`).join('')}</tbody></table></div>`:'<p class="muted">Entstehen beim ersten Holen der Kader.</p>'}</section>`;
+}
 function render(){
   const tab=(location.hash.slice(1)||'uebersicht');
   document.querySelectorAll('#tabs a').forEach(a=>a.classList.toggle('on',a.hash==='#'+tab));
@@ -157,7 +208,7 @@ function render(){
   // Eingaben im Import-Feld beim Neuzeichnen behalten
   const keep=$('#imp')?.value, links=$('#rh-links')?.value, log=$('#rh-log')?.innerHTML, focus=document.activeElement?.id;
   view.innerHTML = tab==='raids'?raidsView() : tab==='verwaltung'?adminView() : overview();
-  if ($('#f-size')){ $('#f-size').value=S.size; $('#f-cls').value=S.cls; }
+  if ($('#f-size')){ $('#f-by').value=S.by; $('#f-size').value=S.size; $('#f-cls').value=S.cls; }
   if (keep && $('#imp')) $('#imp').value=keep;
   if (links && $('#rh-links')) $('#rh-links').value=links;
   if (log && $('#rh-log')) $('#rh-log').innerHTML=log;
@@ -238,7 +289,7 @@ function fromEvent(j){
     const cn=String(x.className||'').toLowerCase();
     const status=['absence','tentative','bench','late'].find(v=>v===cn)||'';
     const sp=RH_SPEC[x.specName];
-    return { name:x.name, cls:sp?.[0]||RH_CLASS[cn]||'', spec:sp?.[1]||'', status };
+    return { name:x.name, uid:/^\d{17,20}$/.test(x.userId)?x.userId:'', cls:sp?.[0]||RH_CLASS[cn]||'', spec:sp?.[1]||'', status };
   }).filter(x=>x.name && x.status!=='absence');
 }
 const eventIds = text => [...new Set(String(text).match(/\d{17,20}/g)||[])];
@@ -250,6 +301,16 @@ async function fetchEvent(id){
 function knownNames(){
   const s=new Set(Object.keys(S.members));
   for (const r of S.raids) Object.keys(r.roster||{}).forEach(n=>s.add(n));
+  Object.values(S.profiles).forEach(p=>p.chars.forEach(c=>s.add(c)));
+  return [...s];
+}
+function charNames(){
+  const s=new Set(Object.keys(S.members));
+  Object.values(S.profiles).forEach(p=>p.chars.forEach(c=>s.add(c)));
+  for (const r of S.raids){
+    for (const [n,p] of Object.entries(r.roster||{})) if (p.src==='gargul') s.add(n);
+    for (const a of Object.values(r.awards||{})){ if (a.roll!=='DE') s.add(a.w); (a.rolls||[]).forEach(x=>s.add(x.p)); }
+  }
   return [...s];
 }
 // Discord-Anzeigenamen wie "Joe / Binxi Quickspark" auf Charakternamen abbilden.
@@ -272,21 +333,39 @@ function matchName(raw, names){
   }
   return raw.trim();
 }
+// Gespeicherte Discord-ID geht vor Namensähnlichkeit. Bei Twinks zählt der Charakter, der an dem Abend im Loot auftaucht.
+function resolve(x, roster, names){
+  const pr=S.profiles[S.links[x.uid]?.pid];
+  if (pr){
+    const inRaid=pr.chars.filter(c=>roster[c]);
+    const pool=inRaid.length?inRaid:pr.chars;
+    return { n: pool.find(c=>classOf(c)===x.cls) || pool[0], known:true };
+  }
+  const n=matchName(x.name, names);
+  return { n, known:names.includes(n) };
+}
 async function applyRoster(id, list, names){
-  const fresh=[];
+  let found=[];
   await edit(id, r => {
-    fresh.length=0;
+    found=[];
     for (const x of list){
-      const n=matchName(x.name, names);
+      const {n,known}=resolve(x, r.roster, names);
+      found.push({x,n,known});
       const p=r.roster[n];
-      if (p){ if(!p.cls && x.cls) p.cls=x.cls; if(x.spec) p.spec=x.spec; continue; }
-      if (!names.includes(n)) fresh.push(n);
-      r.roster[n]={ present: !['bench','tentative'].includes(x.status), src:'raidhelper', ...(x.cls?{cls:x.cls}:{}), ...(x.spec?{spec:x.spec}:{}),
+      if (p){ if(!p.cls && x.cls) p.cls=x.cls; if(x.spec) p.spec=x.spec; if(x.uid) p.dn=x.name; continue; }
+      r.roster[n]={ present: !['bench','tentative'].includes(x.status), src:'raidhelper', ...(x.uid?{dn:x.name}:{}), ...(x.cls?{cls:x.cls}:{}), ...(x.spec?{spec:x.spec}:{}),
         ...(x.status?{note:{bench:'Bank',tentative:'Vielleicht',late:'Verspätet'}[x.status]}:{}) };
     }
     return r;
   });
-  names.push(...fresh);
+  const fresh=[];
+  for (const {x,n,known} of found){
+    if (!known) fresh.push(n);
+    if (!x.uid) continue;
+    const l=S.links[x.uid];
+    if (l?.pid && S.profiles[l.pid]){ if (l.dn!==x.name) await saveLink(x.uid,{pid:l.pid, dn:x.name}); }
+    else await saveLink(x.uid,{ pid: known ? await ensureProfile(n) : null, dn:x.name });
+  }
   return fresh;
 }
 async function addRoster(id, text){
@@ -294,13 +373,13 @@ async function addRoster(id, text){
   try { list = /raid-helper|^\s*\d{17,20}\s*$/.test(text) && !text.trim().startsWith('{') ? fromEvent(await fetchEvent(eventIds(text)[0])) : parseRoster(text); }
   catch(e){ toast('Kader nicht lesbar: '+e.message); return; }
   if (!list.length){ toast('Keine Namen gefunden.'); return; }
-  await applyRoster(id, list, knownNames());
+  await applyRoster(id, list, charNames());
   toast(`${list.length} Anmeldungen übernommen.`);
 }
 async function fetchRosters(text){
   const ids=eventIds(text);
   if (!ids.length){ toast('Keine Event-Links gefunden.'); return; }
-  const names=knownNames(), log=[];
+  const names=charNames(), log=[];
   for (const eid of ids){
     try{
       const j=await fetchEvent(eid);
@@ -317,7 +396,9 @@ async function fetchRosters(text){
 /* ---------- Dialoge ---------- */
 function openDlg(html){ dlg.innerHTML=html+'<div class="bar" style="margin:14px 0 0"><button data-act="close">Schließen</button></div>'; dlg.showModal(); window.$WowheadPower?.refreshLinks?.(); }
 function memberDlg(name){
-  const m=stats().find(x=>x.name===name) || {items:[],attended:0,ms:0,os:0,streak:0};
+  const m=stats().find(x=>x.name===name || x.chars.includes(name)) || {items:[],attended:0,ms:0,os:0,streak:0};
+  const pr=profileOf(name), others=charNames().filter(c=>c!==name && !pr?.chars.includes(c)).sort((a,b)=>a.localeCompare(b,'de'));
+  const dns=[...new Set(Object.values(S.links).filter(l=>pr && l.pid===pr.id).map(l=>l.dn))];
   const cls=classOf(name), mm=S.members[name]||{};
   const specOpts=v=>'<option value="">–</option>'+(SPECS[cls]||[]).map(s=>`<option ${s===v?'selected':''}>${s}</option>`).join('');
   openDlg(`<h2 style="margin-top:0" class="c-${cls}">${esc(name)}</h2>
@@ -326,6 +407,12 @@ function memberDlg(name){
       <label>Main <select id="m-main">${specOpts(mm.main)}</select></label><label>Off <select id="m-off">${specOpts(mm.off)}</select></label>
       <label>Discord-Name <input id="m-alias" value="${esc(mm.alias||'')}" placeholder="falls abweichend"></label>
       <button class="primary" data-act="m-save" data-name="${esc(name)}">Speichern</button></div>`:`<p>Main / Off Spec: ${specText(name)}</p>`}
+    <h3>Spielerprofil</h3>
+    <p>${(pr?.chars||[name]).map(c=>`<span class="who c-${classOf(c)}">${who(c)}${S.editor&&pr&&pr.chars.length>1?` <button data-act="pf-del" data-name="${esc(c)}" title="Aus dem Profil lösen">×</button>`:''}</span>`).join(' ')}</p>
+    ${S.editor?`<div class="bar"><label>Spielername <input id="pf-name" value="${esc(pr?.name||name)}"></label><button data-act="pf-name" data-name="${esc(name)}">Umbenennen</button></div>
+      <div class="bar"><label>Twink zuordnen <select id="pf-char"><option value="">–</option>${others.map(c=>`<option>${esc(c)}</option>`).join('')}</select></label>
+      <input id="pf-new" placeholder="oder neuer Charaktername" aria-label="Neuer Charaktername"><button data-act="pf-add" data-name="${esc(name)}">Zuordnen</button></div>
+      <p class="muted">Discord: ${dns.length?esc(dns.join(', ')):'noch nicht verknüpft'}</p>`:''}
     <p><a href="https://wowtbc.gg/" target="_blank" rel="noopener">BiS-Listen auf wowtbc.gg</a></p>
     <table class="items"><tbody>${[...m.items].reverse().map(a=>`<tr><td>${a.bis?'★ ':''}${itemLink(a)}</td><td>${a.roll==='OS'?'Off Spec':'Main Spec'}</td><td class="muted">${esc(niceDay(a.raid.day))}</td></tr>`).join('')||'<tr><td class="muted">Noch keine Items.</td></tr>'}</tbody></table>`);
 }
@@ -362,7 +449,7 @@ function rollsDlg(rid,id){
 function discordText(){
   const care=stats().filter(m=>m.streak>=2).sort((a,b)=>b.streak-a.streak);
   const url=location.origin+location.pathname;
-  return care.length ? `**Diesmal gern bedacht** (mehrere Raids dabei, nichts bekommen):\n${care.map(m=>`• ${m.name} – ${m.streak} Raids`).join('\n')}\nAlle Infos: ${url}` : `Aktuell ist niemand mehrere Raids in Folge leer ausgegangen. Übersicht: ${url}`;
+  return care.length ? `**Diesmal gern bedacht** (mehrere Raids dabei, nichts bekommen):\n${care.map(m=>`• ${m.label} – ${m.streak} Raids`).join('\n')}\nAlle Infos: ${url}` : `Aktuell ist niemand mehrere Raids in Folge leer ausgegangen. Übersicht: ${url}`;
 }
 
 /* ---------- Ereignisse ---------- */
@@ -377,6 +464,10 @@ document.addEventListener('click', async ev=>{
     else if (act==='rolls') rollsDlg(raid,id);
     else if (act==='discord'){ await navigator.clipboard.writeText(discordText()); toast('Kopiert. In Discord einfügen.'); }
     else if (act==='parse') showPreview();
+    else if (act==='pf-add'){ const c=$('#pf-new').value.trim()||$('#pf-char').value; if(!c)return; await addChar(name,c); dlg.close(); memberDlg(name); render(); }
+    else if (act==='pf-name'){ const v=$('#pf-name').value.trim(); if(!v)return; const id=await ensureProfile(name); await saveProfile(id,{...S.profiles[id], name:v}); toast('Gespeichert.'); render(); }
+    else if (act==='pf-del'){ const p=profileOf(name); await saveProfile(p.id,{name:p.name, chars:p.chars.filter(c=>c!==name)}); dlg.close(); render(); toast('Aus dem Profil gelöst.'); }
+    else if (act==='ln-set'){ const c=$('#ln-'+b.dataset.i).value; if(!c)return; await relink(name,c); render(); toast('Zuordnung gespeichert.'); }
     else if (act==='rh-fetch'){ b.disabled=true; await fetchRosters($('#rh-links').value); b.disabled=false; }
     else if (act==='import'){ b.disabled=true; await doImport(); }
     else if (act==='presence') await edit(raid, r=>{ r.roster[name].present=!r.roster[name].present; return r; });
@@ -394,9 +485,11 @@ document.addEventListener('click', async ev=>{
     else if (act==='r-roster'){ await addRoster(raid,$('#r-roster').value); dlg.close(); }
     else if (act==='r-merge'){
       const from=$('#r-from').value, to=$('#r-to').value; if (from===to) return;
+      const fromDn=S.raids.find(x=>x.id===raid)?.roster?.[from]?.dn;
       await edit(raid, r=>{ const p=r.roster[from]; delete r.roster[from];
         if (to){ r.roster[to]={...p, ...(r.roster[to]||{}), present:!!(p?.present||r.roster[to]?.present)}; for (const a of Object.values(r.awards)) if (a.w===from) a.w=to; }
         return r; });
+      if (to && fromDn) await relink(fromDn, to);
       dlg.close(); toast('Kader aktualisiert.');
     }
     else if (act==='m-save'){ await setDoc(doc(db,'members',mid(name)),{cls:$('#m-cls').value,main:$('#m-main').value,off:$('#m-off').value,alias:$('#m-alias').value.trim()}); dlg.close(); toast('Gespeichert.'); }
@@ -408,21 +501,25 @@ document.addEventListener('click', async ev=>{
     b.disabled=false;
   }
 });
-document.addEventListener('change', e=>{ if(e.target.id==='f-size'){S.size=e.target.value;render();} if(e.target.id==='f-cls'){S.cls=e.target.value;render();} });
+document.addEventListener('change', e=>{ if(e.target.id==='f-by'){S.by=e.target.value;render();} if(e.target.id==='f-size'){S.size=e.target.value;render();} if(e.target.id==='f-cls'){S.cls=e.target.value;render();} });
 document.addEventListener('input', e=>{ if(e.target.id==='f-q'){S.q=e.target.value;render();} });
 document.addEventListener('toggle', e=>{ const id=e.target.dataset?.id; if(e.target.matches?.('details.raid')) e.target.open?S.open.add(id):S.open.delete(id); }, true);
 addEventListener('hashchange', render);
 
 /* ---------- Daten ---------- */
 async function loadEditors(){ S.editors=(await getDocs(collection(db,'editors'))).docs.map(d=>d.id); S.owner=true; render(); }
+let stopLinks;
 onAuthStateChanged(auth, async user=>{
+  stopLinks?.(); stopLinks=null; S.links={};
   S.user=user; S.editor=false; S.owner=false; S.editors=[];
   if (user){
     try { await loadEditors(); S.editor=true; }
     catch { try { S.editor=(await getDoc(doc(db,'editors',user.email.toLowerCase()))).exists(); } catch {} }
   }
+  if (S.editor) stopLinks=onSnapshot(collection(db,'links'), s=>{ S.links=Object.fromEntries(s.docs.map(d=>[d.id,d.data()])); render(); }, e=>console.error(e));
   render();
 });
 const fail = err => { console.error(err); view.innerHTML='<p class="empty">Die Raid-Daten konnten nicht geladen werden. Bitte Seite neu laden.</p>'; };
 onSnapshot(collection(db,'raids'), s=>{ S.raids=s.docs.map(d=>({id:d.id,...d.data()})); S.loaded=true; render(); }, fail);
+onSnapshot(collection(db,'profiles'), s=>{ S.profiles=Object.fromEntries(s.docs.map(d=>[d.id,d.data()])); render(); }, fail);
 onSnapshot(collection(db,'members'), s=>{ S.members=Object.fromEntries(s.docs.map(d=>[unmid(d.id),d.data()])); render(); }, fail);
