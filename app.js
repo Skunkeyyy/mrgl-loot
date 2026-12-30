@@ -34,7 +34,7 @@ const RH_SPEC = {
 const mid = n => n.replace(/\//g,'∕'), unmid = n => n.replace(/∕/g,'/');
 
 /* ---------- Zustand ---------- */
-const S = { raids:[], members:{}, profiles:{}, links:{}, by:'player', user:null, editor:false, owner:false, editors:[], size:'all', cls:'all', q:'', open:new Set(), loaded:false, pending:null };
+const S = { raids:[], members:{}, profiles:{}, links:{}, by:'player', st:'all', roll:'all', sort:{}, user:null, editor:false, owner:false, editors:[], size:'all', cls:'all', q:'', open:new Set(), loaded:false, pending:null };
 const $ = (s, r=document) => r.querySelector(s);
 const view = $('#view'), dlg = $('#dlg');
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -132,43 +132,52 @@ function filterBar(){
     <select id="f-size" aria-label="Raidgröße"><option value="all">20er und 40er</option><option value="20">nur 20er</option><option value="40">nur 40er</option></select>
     <select id="f-cls" aria-label="Klasse"><option value="all">alle Klassen</option>${Object.entries(CLASS).map(([k,v])=>`<option value="${k}">${v}</option>`).join('')}</select>
     <input id="f-q" type="search" placeholder="Spieler oder Item suchen" aria-label="Suchen" value="${esc(S.q)}">
-    <select id="f-by" aria-label="Zählweise"><option value="player">je Spieler (mit Twinks)</option><option value="char">je Charakter</option></select>
+    ${(location.hash||'#uebersicht')==='#raids'
+      ? `<select id="f-roll" aria-label="Vergabeart"><option value="all">alle Vergaben</option><option value="MS">Main Spec</option><option value="OS">Off Spec</option><option value="DE">entzaubert</option><option value="bis">nur BiS</option><option value="trade">nur getauscht</option></select>`
+      : `<select id="f-st" aria-label="Status"><option value="all">jeder Status</option><option value="dry">2+ Raids in Folge leer</option><option value="none">noch nie etwas bekommen</option><option value="got">schon etwas bekommen</option></select>
+    <select id="f-by" aria-label="Zählweise"><option value="player">je Spieler (mit Twinks)</option><option value="char">je Charakter</option></select>`}
     <button data-act="discord">Für Discord kopieren</button>
   </div>`;
 }
 function overview(){
   const q=norm(S.q);
   const all=stats();
-  const list=all.filter(m=>(S.cls==='all'||m.cls===S.cls) && (!q || norm(m.label).includes(q) || m.chars.some(c=>norm(c).includes(q)) || m.items.some(i=>norm(i.name).includes(q))))
+  const byStatus={all:()=>true, dry:m=>m.streak>=2, none:m=>!m.total, got:m=>m.total>0}[S.st];
+  const list=all.filter(m=>byStatus(m) && (S.cls==='all'||m.cls===S.cls) && (!q || norm(m.label).includes(q) || m.chars.some(c=>norm(c).includes(q)) || m.items.some(i=>norm(i.name).includes(q))))
     .sort((a,b)=> b.streak-a.streak || a.total-b.total || a.label.localeCompare(b.label,'de'));
   const care=all.filter(m=>m.streak>=2).sort((a,b)=>b.streak-a.streak);
   return filterBar() + (care.length ? `<section class="panel care"><h3>Diesmal gern bedacht</h3>
       <p>Mehrere Raids dabei und nichts bekommen. Wenn ihr ein Item nicht dringend braucht, gebt es gern an diese Leute weiter.</p>
       <div class="chips">${care.map(m=>`<span class="who">${label(m)} ${streakPill(m)}</span>`).join('')}</div></section>` : '')
-    + (list.length ? `<div class="panel scroll"><table><thead><tr><th>Spieler</th><th>Klasse</th><th>Main / Off Spec</th><th>Raids dabei</th><th>Main Spec</th><th>Off Spec</th><th>Zuletzt erhalten</th><th>Status</th></tr></thead><tbody>
-      ${list.map(m=>`<tr class="${m.streak>=3?'s3':m.streak===2?'s2':''}"><td>${label(m)}</td><td class="c-${m.cls}">${CLASS[m.cls]||'?'}</td><td>${specText(m.name)}</td><td>${m.attended}</td><td>${m.ms}</td><td>${m.os}</td>
-      <td>${m.items.length?itemLink(m.items.at(-1)):'<span class="muted">noch nichts</span>'}</td><td>${streakPill(m)}</td></tr>`).join('')}
-      </tbody></table></div>` : `<p class="empty">Noch keine Einträge.</p>`);
+    + (list.length ? `<div class="panel scroll"><table data-t="over"><thead><tr><th>Spieler</th><th>Klasse</th><th>Main / Off Spec</th><th>Raids dabei</th><th>Main Spec</th><th>Off Spec</th><th>Zuletzt erhalten</th><th>Status</th></tr></thead><tbody>
+      ${list.map(m=>`<tr class="${m.streak>=3?'s3':m.streak===2?'s2':''}"><td data-v="${esc(m.label)}">${label(m)}</td><td class="c-${m.cls}">${CLASS[m.cls]||'?'}</td><td>${specText(m.name)}</td><td>${m.attended}</td><td>${m.ms}</td><td>${m.os}</td>
+      <td data-v="${esc(m.last||'')}">${m.items.length?`${itemLink(m.items.at(-1))} <span class="muted">${esc(m.last.slice(8))}.${esc(m.last.slice(5,7))}.</span>`:'<span class="muted">noch nichts</span>'}</td><td data-v="${m.streak}">${streakPill(m)}</td></tr>`).join('')}
+      </tbody></table></div>` : `<p class="empty">${all.length?'Niemand passt zu diesen Filtern.':'Noch keine Einträge.'}</p>`);
 }
 function raidsView(){
   const q=norm(S.q);
   const list=sortedRaids().reverse().filter(r=>S.size==='all'||String(r.size)===S.size);
   if (!list.length) return filterBar()+'<p class="empty">Noch keine Raids importiert.</p>';
-  return filterBar()+list.map((r,i)=>{
-    const rows=awardsOf(r).filter(a=>(S.cls==='all'||classOf(a.w)===S.cls) && (!q || norm(a.name).includes(q) || norm(a.w).includes(q)));
+  const filtered = q || S.cls!=='all' || S.roll!=='all';
+  const match = a => (S.cls==='all'||classOf(a.w)===S.cls) && (!q || norm(a.name).includes(q) || norm(a.w).includes(q))
+    && (S.roll==='all' || (S.roll==='bis'?a.bis : S.roll==='trade'?a.orig : a.roll===S.roll));
+  const hits = filtered ? list.filter(r=>awardsOf(r).some(match)) : list;
+  if (!hits.length) return filterBar()+'<p class="empty">Keine Vergabe passt zu diesen Filtern.</p>';
+  return filterBar()+hits.map((r,i)=>{
+    const rows=awardsOf(r).filter(match);
     const roster=Object.entries(r.roster||{}).sort((a,b)=>classOf(a[0]).localeCompare(classOf(b[0]))||a[0].localeCompare(b[0],'de'));
     const n=roster.filter(([,p])=>p.present).length;
-    const open=S.open.has(r.id) || (!S.open.size && i===0);
+    const open=filtered || S.open.has(r.id) || (!S.open.size && i===0);
     return `<details class="panel raid" data-id="${esc(r.id)}" ${open?'open':''}><summary>${esc(niceDay(r.day))} · ${esc(r.title)} <span class="pill">${r.size}er</span> <span class="muted">${n} dabei · ${awardsOf(r).length} Vergaben</span></summary>
     <div class="roster">${roster.map(([name,p])=> S.editor
         ? `<button class="who c-${classOf(name)} ${p.present?'':'out'}" data-act="presence" data-raid="${esc(r.id)}" data-name="${esc(name)}" title="Anwesenheit umschalten${p.note?' · '+esc(p.note):''}">${esc(name)}</button>`
         : `<span class="who c-${classOf(name)} ${p.present?'':'out'}" title="${esc(p.note||'')}">${esc(name)}</span>`).join('')}</div>
     ${S.editor?`<div class="bar"><button data-act="raid-edit" data-raid="${esc(r.id)}">Raid bearbeiten / Kader ergänzen</button></div>`:''}
-    <div class="scroll"><table><thead><tr><th>Item</th><th>An</th><th>Art</th><th>Würfe</th>${S.editor?'<th></th>':''}</tr></thead><tbody>
+    <div class="scroll"><table data-t="raid"><thead><tr><th>Item</th><th>An</th><th>Art</th><th>Würfe</th>${S.editor?'<th data-nosort></th>':''}</tr></thead><tbody>
     ${rows.map(a=>`<tr><td>${a.bis?'<span title="Als BiS markiert">★</span> ':''}${itemLink(a)}</td>
       <td>${a.roll==='DE'?'<span class="muted">entzaubert</span>':who(a.w)}${a.orig?`<div class="muted">getauscht, zuerst an ${esc(a.orig)}</div>`:''}</td>
       <td>${a.roll==='OS'?'<span class="pill os">Off Spec</span>':a.roll==='DE'?'<span class="pill">DE</span>':'<span class="pill ok">Main Spec</span>'}</td>
-      <td class="muted">${(a.rolls||[]).length?`<button class="link muted" data-act="rolls" data-raid="${esc(r.id)}" data-id="${esc(a.id)}">${a.rolls.length} ansehen</button>`:'–'}</td>
+      <td class="muted" data-v="${(a.rolls||[]).length}">${(a.rolls||[]).length?`<button class="link muted" data-act="rolls" data-raid="${esc(r.id)}" data-id="${esc(a.id)}">${a.rolls.length} ansehen</button>`:'–'}</td>
       ${S.editor?`<td><button data-act="award" data-raid="${esc(r.id)}" data-id="${esc(a.id)}">Ändern</button></td>`:''}</tr>`).join('')}
     </tbody></table></div></details>`;
   }).join('');
@@ -190,6 +199,30 @@ function adminView(){
     ${S.editors.length?S.editors.map(e=>`<div class="bar"><span>${esc(e)}</span><button data-act="ed-del" data-mail="${esc(e)}">Entfernen</button></div>`).join(''):'<p class="muted">Bisher nur du.</p>'}</section>`:''}`;
 }
 
+/* ---------- Sortieren ---------- */
+const cellValue = td => (td?.dataset.v ?? td?.textContent ?? '').trim();
+function applySort(root){
+  root.querySelectorAll('table[data-t]').forEach(t=>{
+    const cur=S.sort[t.dataset.t];
+    t.querySelectorAll('thead th').forEach((th,i)=>{
+      if (th.hasAttribute('data-nosort')) return;
+      th.classList.add('sortable'); th.tabIndex=0; th.title='Sortieren';
+      th.setAttribute('aria-sort', cur?.col===i ? (cur.dir>0?'ascending':'descending') : 'none');
+    });
+    if (!cur) return;
+    const body=t.tBodies[0];
+    [...body.rows].sort((a,b)=>cur.dir*cellValue(a.cells[cur.col]).localeCompare(cellValue(b.cells[cur.col]),'de',{numeric:true}))
+      .forEach(r=>body.appendChild(r));
+  });
+}
+function sortBy(th){
+  const t=th.closest('table[data-t]'); if (!t || !th.classList.contains('sortable')) return;
+  const col=th.cellIndex, cur=S.sort[t.dataset.t];
+  S.sort[t.dataset.t]={col, dir: cur?.col===col ? -cur.dir : 1};
+  applySort(dlg.open?dlg:view);
+}
+document.addEventListener('click', e=>{ const th=e.target.closest('th'); if(th) sortBy(th); });
+document.addEventListener('keydown', e=>{ if((e.key==='Enter'||e.key===' ') && e.target.matches('th.sortable')){ e.preventDefault(); sortBy(e.target); } });
 function profilePanel(){
   const open=[...new Set(Object.values(S.links).filter(l=>!S.profiles[l.pid]).map(l=>l.dn))].sort();
   const chars=charNames().sort((a,b)=>a.localeCompare(b,'de'));
@@ -197,7 +230,7 @@ function profilePanel(){
   return `<section class="panel" style="margin-top:14px"><h2 style="margin-top:0">Spielerprofile</h2>
     <p class="muted">Einmal zugeordnet, erkennt die Seite jeden an seiner Discord-ID wieder. Twinks ordnest du per Klick auf den Namen zu.</p>
     ${open.length?`<h3>Noch ohne Charakter</h3>${open.map((dn,i)=>`<div class="bar"><span>${esc(dn)}</span><select id="ln-${i}" aria-label="Charakter für ${esc(dn)}"><option value="">–</option>${chars.map(c=>`<option>${esc(c)}</option>`).join('')}</select><button data-act="ln-set" data-i="${i}" data-name="${esc(dn)}">Zuordnen</button></div>`).join('')}`:''}
-    ${list.length?`<div class="scroll"><table><thead><tr><th>Spieler</th><th>Charaktere</th><th>Discord</th></tr></thead><tbody>${list.map(([id,p])=>`<tr><td>${esc(p.name)}</td><td>${p.chars.map(who).join(', ')}</td><td class="muted">${esc([...new Set(Object.values(S.links).filter(l=>l.pid===id).map(l=>l.dn))].join(', ')||'–')}</td></tr>`).join('')}</tbody></table></div>`:'<p class="muted">Entstehen beim ersten Holen der Kader.</p>'}</section>`;
+    ${list.length?`<div class="scroll"><table data-t="prof"><thead><tr><th>Spieler</th><th>Charaktere</th><th>Discord</th></tr></thead><tbody>${list.map(([id,p])=>`<tr><td>${esc(p.name)}</td><td>${p.chars.map(who).join(', ')}</td><td class="muted">${esc([...new Set(Object.values(S.links).filter(l=>l.pid===id).map(l=>l.dn))].join(', ')||'–')}</td></tr>`).join('')}</tbody></table></div>`:'<p class="muted">Entstehen beim ersten Holen der Kader.</p>'}</section>`;
 }
 function render(){
   const tab=(location.hash.slice(1)||'uebersicht');
@@ -208,7 +241,8 @@ function render(){
   // Eingaben im Import-Feld beim Neuzeichnen behalten
   const keep=$('#imp')?.value, links=$('#rh-links')?.value, log=$('#rh-log')?.innerHTML, focus=document.activeElement?.id;
   view.innerHTML = tab==='raids'?raidsView() : tab==='verwaltung'?adminView() : overview();
-  if ($('#f-size')){ $('#f-by').value=S.by; $('#f-size').value=S.size; $('#f-cls').value=S.cls; }
+  applySort(view);
+  if ($('#f-size')){ if ($('#f-by')){ $('#f-by').value=S.by; $('#f-st').value=S.st; } if ($('#f-roll')) $('#f-roll').value=S.roll; $('#f-size').value=S.size; $('#f-cls').value=S.cls; }
   if (keep && $('#imp')) $('#imp').value=keep;
   if (links && $('#rh-links')) $('#rh-links').value=links;
   if (log && $('#rh-log')) $('#rh-log').innerHTML=log;
@@ -394,7 +428,7 @@ async function fetchRosters(text){
 }
 
 /* ---------- Dialoge ---------- */
-function openDlg(html){ dlg.innerHTML=html+'<div class="bar" style="margin:14px 0 0"><button data-act="close">Schließen</button></div>'; dlg.showModal(); window.$WowheadPower?.refreshLinks?.(); }
+function openDlg(html){ dlg.innerHTML=html+'<div class="bar" style="margin:14px 0 0"><button data-act="close">Schließen</button></div>'; dlg.showModal(); window.$WowheadPower?.refreshLinks?.(); applySort(dlg); }
 function memberDlg(name){
   const m=stats().find(x=>x.name===name || x.chars.includes(name)) || {items:[],attended:0,ms:0,os:0,streak:0};
   const pr=profileOf(name), others=charNames().filter(c=>c!==name && !pr?.chars.includes(c)).sort((a,b)=>a.localeCompare(b,'de'));
@@ -414,7 +448,7 @@ function memberDlg(name){
       <input id="pf-new" placeholder="oder neuer Charaktername" aria-label="Neuer Charaktername"><button data-act="pf-add" data-name="${esc(name)}">Zuordnen</button></div>
       <p class="muted">Discord: ${dns.length?esc(dns.join(', ')):'noch nicht verknüpft'}</p>`:''}
     <p><a href="https://wowtbc.gg/" target="_blank" rel="noopener">BiS-Listen auf wowtbc.gg</a></p>
-    <table class="items"><tbody>${[...m.items].reverse().map(a=>`<tr><td>${a.bis?'★ ':''}${itemLink(a)}</td><td>${a.roll==='OS'?'Off Spec':'Main Spec'}</td><td class="muted">${esc(niceDay(a.raid.day))}</td></tr>`).join('')||'<tr><td class="muted">Noch keine Items.</td></tr>'}</tbody></table>`);
+    <table class="items" data-t="items"><thead><tr><th>Item</th><th>Art</th><th>Raid</th></tr></thead><tbody>${[...m.items].reverse().map(a=>`<tr><td>${a.bis?'★ ':''}${itemLink(a)}</td><td>${a.roll==='OS'?'Off Spec':'Main Spec'}</td><td class="muted" data-v="${esc(a.raid.day)}">${esc(niceDay(a.raid.day))}</td></tr>`).join('')||'<tr><td class="muted">Noch keine Items.</td></tr>'}</tbody></table>`);
 }
 function awardDlg(rid,id){
   const r=S.raids.find(x=>x.id===rid), a=r.awards[id];
@@ -444,7 +478,7 @@ function raidDlg(rid){
 }
 function rollsDlg(rid,id){
   const a=S.raids.find(x=>x.id===rid).awards[id];
-  openDlg(`<h2 style="margin-top:0">${esc(a.name)}</h2><table><thead><tr><th>Spieler</th><th>Art</th><th>Wurf</th></tr></thead><tbody>${[...a.rolls].sort((x,y)=>x.c.localeCompare(y.c)||y.a-x.a).map(x=>`<tr><td class="c-${esc(x.k)}">${esc(x.p)}</td><td>${x.c==='OS'?'Off Spec':x.c==='MS'?'Main Spec':esc(x.c)}</td><td>${Number(x.a)}</td></tr>`).join('')}</tbody></table>`);
+  openDlg(`<h2 style="margin-top:0">${esc(a.name)}</h2><table data-t="rolls"><thead><tr><th>Spieler</th><th>Art</th><th>Wurf</th></tr></thead><tbody>${[...a.rolls].sort((x,y)=>x.c.localeCompare(y.c)||y.a-x.a).map(x=>`<tr><td class="c-${esc(x.k)}">${esc(x.p)}</td><td>${x.c==='OS'?'Off Spec':x.c==='MS'?'Main Spec':esc(x.c)}</td><td>${Number(x.a)}</td></tr>`).join('')}</tbody></table>`);
 }
 function discordText(){
   const care=stats().filter(m=>m.streak>=2).sort((a,b)=>b.streak-a.streak);
@@ -501,7 +535,7 @@ document.addEventListener('click', async ev=>{
     b.disabled=false;
   }
 });
-document.addEventListener('change', e=>{ if(e.target.id==='f-by'){S.by=e.target.value;render();} if(e.target.id==='f-size'){S.size=e.target.value;render();} if(e.target.id==='f-cls'){S.cls=e.target.value;render();} });
+document.addEventListener('change', e=>{ if(e.target.id==='f-by'){S.by=e.target.value;render();} if(e.target.id==='f-st'){S.st=e.target.value;render();} if(e.target.id==='f-roll'){S.roll=e.target.value;render();} if(e.target.id==='f-size'){S.size=e.target.value;render();} if(e.target.id==='f-cls'){S.cls=e.target.value;render();} });
 document.addEventListener('input', e=>{ if(e.target.id==='f-q'){S.q=e.target.value;render();} });
 document.addEventListener('toggle', e=>{ const id=e.target.dataset?.id; if(e.target.matches?.('details.raid')) e.target.open?S.open.add(id):S.open.delete(id); }, true);
 addEventListener('hashchange', render);
