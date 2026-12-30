@@ -164,7 +164,7 @@ function overview(){
   const list=all.filter(m=>byStatus(m) && (S.cls==='all'||m.cls===S.cls) && (!q || norm(m.label).includes(q) || m.chars.some(c=>norm(c).includes(q)) || m.items.some(i=>norm(i.name).includes(q))))
     .sort((a,b)=> b.streak-a.streak || a.total-b.total || a.label.localeCompare(b.label,'de'));
   const care=all.filter(m=>m.streak>=2).sort((a,b)=>b.streak-a.streak);
-  return filterBar() + (care.length ? `<section class="panel care"><h3>Diesmal gern bedacht</h3>
+  return filterBar() + (care.length ? `<section class="panel care"><h3>Im nächsten Raid gern bedenken</h3>
       <p>Mehrere Raids dabei und nichts bekommen. Wenn ihr ein Item nicht dringend braucht, gebt es gern an diese Leute weiter.</p>
       <div class="chips">${care.map(m=>`<span class="who">${label(m)} ${streakPill(m)}</span>`).join('')}</div></section>` : '')
     + (list.length ? `<div class="panel scroll"><table data-t="over"><thead><tr><th>Spieler</th><th>Klasse</th><th>Main / Off Spec</th><th>Raids dabei</th><th>Main Spec</th><th>Off Spec</th><th>Zuletzt erhalten</th><th>Status</th></tr></thead><tbody>
@@ -536,7 +536,7 @@ function rollsDlg(rid,id){
 function discordText(){
   const care=stats().filter(m=>m.streak>=2).sort((a,b)=>b.streak-a.streak);
   const url=location.origin+location.pathname;
-  return care.length ? `**Diesmal gern bedacht** (mehrere Raids dabei, nichts bekommen):\n${care.map(m=>`• ${m.label} – ${m.streak} Raids`).join('\n')}\nAlle Infos: ${url}` : `Aktuell ist niemand mehrere Raids in Folge leer ausgegangen. Übersicht: ${url}`;
+  return care.length ? `**Im nächsten Raid gern bedenken** (mehrere Raids dabei, nichts bekommen):\n${care.map(m=>`• ${m.label} – ${m.streak} Raids`).join('\n')}\nAlle Infos: ${url}` : `Aktuell ist niemand mehrere Raids in Folge leer ausgegangen. Übersicht: ${url}`;
 }
 
 /* ---------- Ereignisse ---------- */
