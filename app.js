@@ -644,6 +644,11 @@ const lostTable = lost => `<h3>Gewürfelt, aber nicht bekommen</h3>${lost.length
     <td>${l.a.roll==='DE'?'<span class="muted">entzaubert</span>':`<span class="c-${classOf(l.a.w)}">${esc(l.a.w)}</span>${l.win?` <span class="muted">(${l.win.c==='OS'?'OS':l.win.c==='MS'?'MS':esc(l.win.c)} ${Number(l.win.a)})</span>`:''}`}</td>
     <td class="muted" data-v="${esc(l.day)}">${esc(niceDay(l.day))}</td></tr>`).join('')}</tbody></table></div>`:'<p class="muted">Keine verlorenen Würfe.</p>'}`;
 
+// Forever hat keine Realms: die Armory-Adresse besteht aus Vor- und Nachname.
+const armoryUrl = n => 'https://worldofwarcraft.blizzard.com/de-de/forever/eu/armory/character/'+encodeURIComponent(n.trim().toLowerCase().replace(/\s+/g,'-'));
+const armoryLinks = chars => { const full=chars.filter(c=>c.trim().includes(' '));
+  return full.length?`<p>${full.map(c=>`<a href="${armoryUrl(c)}" target="_blank" rel="noopener">Armory: ${esc(c)} ↗</a>`).join(' · ')}</p>`:''; };
+
 function memberDlg(name){
   const m=stats().find(x=>x.name===name || x.chars.includes(name)) || {items:[],attended:0,ms:0,os:0,streak:0};
   const pr=profileOf(name), others=charNames().filter(c=>c!==name && !pr?.chars.includes(c)).sort((a,b)=>a.localeCompare(b,'de'));
@@ -656,6 +661,7 @@ function memberDlg(name){
       <label>Main <select id="m-main">${specOpts(mm.main)}</select></label><label>Off <select id="m-off">${specOpts(mm.off)}</select></label>
       <label>Discord-Name <input id="m-alias" value="${esc(mm.alias||'')}" placeholder="falls abweichend"></label>
       <button class="primary" data-act="m-save" data-name="${esc(name)}">Speichern</button></div>`:`<p>Main / Off Spec: ${specText(name)}</p>`}
+    ${armoryLinks(pr?.chars||[name])}
     <h3>Spielerprofil</h3>
     <p>${(pr?.chars||[name]).map(c=>`<span class="who c-${classOf(c)}">${who(c)}${S.editor&&pr&&pr.chars.length>1?` <button data-act="pf-del" data-name="${esc(c)}" title="Aus dem Profil lösen">×</button>`:''}</span>`).join(' ')}</p>
     ${S.editor?`<div class="bar"><label>Spielername <input id="pf-name" value="${esc(pr?.name||name)}"></label><button data-act="pf-name" data-name="${esc(name)}">Umbenennen</button></div>
